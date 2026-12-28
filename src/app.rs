@@ -401,8 +401,8 @@ impl App {
     fn offer_update(&mut self, rel: crate::update::Release) {
         self.push_log(format!(
             "Cheesestrap {} is available, you have {}.",
-            crate::update::pretty(&rel.version),
-            crate::update::pretty(crate::update::current())
+            rel.version,
+            crate::update::current()
         ));
         self.update = Some(rel);
     }
@@ -420,7 +420,7 @@ impl App {
         self.update_pct = 0;
         self.push_log(format!(
             "updating to Cheesestrap {}...",
-            crate::update::pretty(&release.version)
+            release.version
         ));
         let tx = self.tx.clone();
         thread::spawn(move || {

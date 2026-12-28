@@ -1,8 +1,7 @@
 name: release
 
 # The tag is literally "release", so pushing it again is what ships the next
-# build. The version is not in the tag and not in Cargo.toml either, it is the
-# minute this workflow started, stamped before anything gets built.
+# build. The version comes from Cargo.toml and has to be raised for each one.
 on:
   push:
     tags:
@@ -24,21 +23,21 @@ jobs:
           rustup show
           rustc -vV
 
-      # Before the build, because cargo reads the version out of the
-      # environment and the inno script reads the ini this writes. One number
-      # for the whole run, and it is the time the build started.
-      - name: Stamp the version
-        id: ver
+      # Looked at before anything gets built. Installed copies only update to a
+      # higher version, so the same one again would reach nobody.
+      - name: Read the version
         shell: pwsh
         run: |
-          & installer\stamp-version.ps1
-          $line = (Get-Content target\version.ini | Select-String '^Version=').Line
-          if (-not $line) { throw "stamp wrote no version" }
-          $v = $line.Split('=')[1].Trim()
-          if ($v -notmatch '^\d{4}-\d{2}-\d{2}-\d{4}$') { throw "bad version stamp: $v" }
-          "CHEESESTRAP_VERSION=$v" >> $env:GITHUB_ENV
-          "version=$v"                   >> $env:GITHUB_OUTPUT
-          "title=Cheesestrap $v"         >> $env:GITHUB_OUTPUT
+          $v = & installer\version.ps1
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/release/version.txt"
+          $live = curl.exe -sL $url | Select-String '^app=(.+)$'
+          if ($live) {
+            $old = $live.Matches[0].Groups[1].Value.Trim()
+            if ([version]$v -le [version]$old) {
+              throw "$old is already published, raise the version in Cargo.toml."
+            }
+          }
+          "APP_VERSION=$v" >> $env:GITHUB_ENV
           Write-Output "shipping $v"
 
       - name: Cache cargo
@@ -72,27 +71,12 @@ jobs:
       - name: Build the setup exe
         shell: pwsh
         run: |
-          & $env:ISCC_EXE /Qp "/DMyAppVersion=$env:CHEESESTRAP_VERSION" "installer\Cheesestrap.iss"
+          & $env:ISCC_EXE /Qp "/DMyAppVersion=$env:APP_VERSION" "installer\Cheesestrap.iss"
 
       - name: Write version.txt
         shell: pwsh
         run: |
-          & installer\make-version-txt.ps1 -Version $env:CHEESESTRAP_VERSION
-
-      # The version names itself, so this only trips when the tag was pushed
-      # twice inside one minute. Refuse rather than overwrite.
-      - name: "Guard: the version has to move"
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          TITLE: ${{ steps.ver.outputs.title }}
-        run: |
-          $live = gh release view release --json name --jq .name 2>$null
-          if ($LASTEXITCODE -eq 0 -and $live -eq $env:TITLE) {
-            throw "$($env:VERSION) is already published, this tag went out twice in the same minute."
-          }
-          Write-Output "version $($env:VERSION) has not shipped yet, good"
+          & installer\make-version-txt.ps1 -Version $env:APP_VERSION
 
       # Release notes are a single plain text file, rewritten each time. No
       # history anywhere, whatever is in there is what ships.
@@ -115,7 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: release
-          TITLE: ${{ steps.ver.outputs.title }}
+          TITLE: Cheesestrap
           NOTES: ${{ steps.notes.outputs.body }}
         run: |
           $exe = "installer\output\Cheesestrap-Setup.exe"

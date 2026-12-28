@@ -101,7 +101,7 @@ fn status_lines(app: &App) -> Vec<Line<'_>> {
         Line::from(vec![
             Span::styled("Cheesestrap: ", Style::default().fg(DIM)),
             Span::styled(
-                crate::update::pretty(crate::update::current()),
+                crate::update::current(),
                 Style::default().fg(CREAM).add_modifier(Modifier::BOLD),
             ),
         ]),
@@ -293,14 +293,14 @@ fn draw_notice(
     lines.push(Line::from(vec![Span::styled(
         format!(
             "  Cheesestrap {} is ready.",
-            crate::update::pretty(&rel.version)
+            rel.version
         ),
         Style::default().fg(CHEESE).add_modifier(Modifier::BOLD),
     )]));
     lines.push(Line::from(vec![Span::styled(
         format!(
             "  you are running {}.",
-            crate::update::pretty(crate::update::current())
+            crate::update::current()
         ),
         Style::default().fg(CREAM),
     )]));
@@ -509,7 +509,7 @@ impl Setting {
             Self::Hints => "show the keys at the bottom while using the keyboard".into(),
             Self::Update => format!(
                 "you have {}",
-                crate::update::pretty(crate::update::current())
+                crate::update::current()
             ),
             Self::Webview => "the runtime roblox shows its login with".into(),
             Self::Uninstall if !app.can_uninstall => "nothing is installed".into(),

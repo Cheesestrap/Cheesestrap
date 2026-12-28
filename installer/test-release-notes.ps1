@@ -14,10 +14,6 @@ if (-not (Test-Path $file)) { Write-Error "$file is missing"; exit 1 }
 $notes = (Get-Content $file -Raw).Trim()
 if (-not $notes) { Write-Error "$file is empty"; exit 1 }
 
-$stamp = Join-Path $PSScriptRoot "..\target\version.ini"
-if (Test-Path $stamp) {
-    $v = ((Get-Content $stamp | Select-String '^Version=').Line).Split('=')[1].Trim()
-    Write-Output "this build: $v"
-}
+Write-Output "this build: $(& (Join-Path $PSScriptRoot 'version.ps1'))"
 Write-Output "---"
 Write-Output $notes

@@ -3,9 +3,7 @@
 #define MyAppName "Cheesestrap"
 #define MyAppExe "Cheesestrap.exe"
 
-; The version is the minute the build started, stamped by
-; installer\stamp-version.ps1 and passed in as /DMyAppVersion=<v>.
-; Format is YYYY-MM-DD-HHMM in UTC, which sorts numerically.
+; The version lives in Cargo.toml and is passed in as /DMyAppVersion=<v>.
 #ifndef MyAppVersion
   #error no version given, run installer\build-release.ps1 instead of calling iscc by hand
 #endif
@@ -14,6 +12,7 @@
 AppId={{4C4F7B38-F25B-4B4C-8D62-11543D6A8F5D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 AppPublisher=nenquen
 DefaultDirName={autopf}\Cheesestrap
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -46,7 +45,7 @@ Name: "{autodesktop}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"; Tasks: desktop
 ; the entry used to be spelled in lower case, and windows keeps the old spelling
 ; when a file is only written over
 Type: files; Name: "{autoprograms}\cheesestrap.lnk"
-; 2026-12-28-1051 and -1109 added a second entry for studio, it has its own page
+; two early builds added a second entry for studio, it has its own page
 Type: files; Name: "{autoprograms}\cheesestrap studio.lnk"
 
 [UninstallDelete]

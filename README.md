@@ -34,9 +34,8 @@ The toolchain is pinned in `rust-toolchain.toml`, msvc only.
 powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
 ```
 
-That stamps the version, builds the exe and wraps it in a setup in one go. A
-plain `cargo build --release` works too but then reports the crate version
-instead of a build stamp.
+That builds the exe and wraps it in a setup in one go. The version is the one in
+`Cargo.toml`.
 
 The exe lands in `target/release/cheesestrap.exe` as a gui binary. The icon is
 built at compile time from `assets/branding/macncheese-512.png`.
@@ -48,8 +47,8 @@ Needs Inno Setup 6.
 ```
 cd installer
 powershell -ExecutionPolicy Bypass -File make-wizard-art.ps1
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DMyAppVersion=2026-10-08-1436 Cheesestrap.iss
-powershell -ExecutionPolicy Bypass -File make-version-txt.ps1 -Version 2026-10-08-1436
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DMyAppVersion=2.0.0 Cheesestrap.iss
+powershell -ExecutionPolicy Bypass -File make-version-txt.ps1
 ```
 
 `make-wizard-art.ps1` regenerates `wizard.bmp` and `wizard-small.bmp` from the
@@ -93,15 +92,17 @@ tray icon. The discord application id is `APP_ID` in `src/discord.rs`.
 Every release carries a `version.txt` next to the setup:
 
 ```
-version=2026-10-08-1436
+app=2.0.0
+version=9999-2-0-0
 file=Cheesestrap-Setup.exe
 size=7949423
 sha256=...
 ```
 
 The app reads it on every start, every half hour while it stays open, and from
-`check for updates` in the settings. If the file is missing it falls back to the
-github api. Only an installed copy updates itself.
+`check for updates` in the settings. The `version` line is only for
+builds from before 2.0.0, which were numbered by date. Only an installed copy
+updates itself.
 
 ## CI
 
@@ -109,8 +110,8 @@ github api. Only an installed copy updates itself.
 push, and uploads both as artifacts.
 
 `.github/workflows/release.yml` does the same and then publishes a github
-release with the setup exe and `version.txt` attached. Push the `release` tag to cut one, the
-release notes come from `installer/notes.txt`.
+release with the setup exe and `version.txt` attached. Raise `version` in
+`Cargo.toml` and push the `release` tag to cut one, the release notes come from `installer/notes.txt`.
 
 ## Credits
 
