@@ -19,7 +19,7 @@ DefaultDirName={autopf}\Cheesestrap
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=output
-OutputBaseFilename=Cheesestrap-Setup-{#MyAppVersion}-x64
+OutputBaseFilename=Cheesestrap-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -40,8 +40,11 @@ Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\cheesestrap"; Filename: "{app}\{#MyAppExe}"
-Name: "{autoprograms}\cheesestrap studio"; Filename: "{app}\{#MyAppExe}"; Parameters: "-studio"
 Name: "{autodesktop}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
+
+[InstallDelete]
+; 2026-12-28-1051 and -1109 added a second entry for studio, it has its own page
+Type: files; Name: "{autoprograms}\cheesestrap studio.lnk"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\clients"

@@ -38,7 +38,6 @@ jobs:
           if ($v -notmatch '^\d{4}-\d{2}-\d{2}-\d{4}$') { throw "bad version stamp: $v" }
           "CHEESESTRAP_VERSION=$v" >> $env:GITHUB_ENV
           "version=$v"                   >> $env:GITHUB_OUTPUT
-          "setup=Cheesestrap-Setup-$v-x64.exe" >> $env:GITHUB_OUTPUT
           "title=cheesestrap $v"         >> $env:GITHUB_OUTPUT
           Write-Output "shipping $v"
 
@@ -87,11 +86,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.ver.outputs.version }}
-          ASSET: ${{ steps.ver.outputs.setup }}
+          TITLE: ${{ steps.ver.outputs.title }}
         run: |
-          $assets = gh release view release --json assets --jq ".assets[].name" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $assets -contains $env:ASSET) {
-            throw "$($env:ASSET) is already published, this tag went out twice in the same minute."
+          $live = gh release view release --json name --jq .name 2>$null
+          if ($LASTEXITCODE -eq 0 -and $live -eq $env:TITLE) {
+            throw "$($env:VERSION) is already published, this tag went out twice in the same minute."
           }
           Write-Output "version $($env:VERSION) has not shipped yet, good"
 
@@ -118,31 +117,38 @@ jobs:
           TAG: release
           TITLE: ${{ steps.ver.outputs.title }}
           NOTES: ${{ steps.notes.outputs.body }}
-          ASSET: ${{ steps.ver.outputs.setup }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          $exe = "installer\output\$env:ASSET"
+          $exe = "installer\output\Cheesestrap-Setup.exe"
           if (-not (Test-Path $exe)) { throw "setup exe not built: $exe" }
           $info = "installer\output\version.txt"
           if (-not (Test-Path $info)) { throw "version.txt not written" }
           Write-Output "asset $((Get-Item $exe).Length) bytes"
 
+          # Builds up to 2026-12-28-1109 find an update by the date in the file name
+          # and know nothing else. Without this copy they would never update again.
+          # Drop it once nobody runs those anymore.
+          $dated = "Cheesestrap-Setup-$env:VERSION-x64.exe"
+          Copy-Item $exe "installer\output\$dated"
+          $old = "installer\output\$dated"
+
           $existing = gh release view $env:TAG --json tagName --jq .tagName 2>$null
           if ($LASTEXITCODE -eq 0 -and $existing) {
             # setup first, version.txt second. the app must never be pointed at
             # a setup that is not there yet
-            gh release upload $env:TAG $exe --clobber
+            gh release upload $env:TAG $exe $old --clobber
             if ($LASTEXITCODE -ne 0) { throw "setup upload failed" }
             gh release upload $env:TAG $info --clobber
             if ($LASTEXITCODE -ne 0) { throw "version.txt upload failed" }
-            # one setup per release, the app always points people at the newest
+            # only the newest dated copy stays
             foreach ($a in (gh release view $env:TAG --json assets --jq ".assets[].name")) {
-              if ($a -like "Cheesestrap-Setup-*.exe" -and $a -ne $env:ASSET) {
+              if ($a -like "Cheesestrap-Setup-*.exe" -and $a -ne $dated) {
                 Write-Output "dropping stale asset $a"
                 gh release delete-asset $env:TAG $a --yes
               }
             }
             gh release edit $env:TAG --title $env:TITLE --notes $env:NOTES --latest
           } else {
-            gh release create $env:TAG $exe $info --title $env:TITLE --notes $env:NOTES --latest
+            gh release create $env:TAG $exe $old $info --title $env:TITLE --notes $env:NOTES --latest
           }
           gh release view $env:TAG --json tagName,name,assets --jq '.'

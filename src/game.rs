@@ -190,12 +190,18 @@ impl Feed {
     }
 }
 
+/// The crash handler starts a second later and logs under the player name too,
+/// so by age alone its file would win over the one with the game in it.
+fn is_player_log(name: &str) -> bool {
+    name.contains("_Player_") && !name.contains("CrashHandler")
+}
+
 fn find_log(since: SystemTime) -> Option<PathBuf> {
     let dir = dirs::data_local_dir()?.join("Roblox").join("logs");
     fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().contains("Player"))
+        .filter(|e| is_player_log(&e.file_name().to_string_lossy()))
         .filter_map(|e| Some((e.metadata().ok()?.created().ok()?, e.path())))
         .filter(|(t, _)| *t >= since)
         .max()
@@ -339,6 +345,15 @@ mod tests {
                 universe: None
             })
         );
+    }
+
+    #[test]
+    fn the_crash_handler_log_is_not_the_game() {
+        assert!(is_player_log("0.751.0.7511605_20261228T111000Z_Player_0564C_last.log"));
+        assert!(!is_player_log(
+            "0.751.0.7511605_20261228T111001Z_Player_1123C_CrashHandler_last.log"
+        ));
+        assert!(!is_player_log("0.751.0.7511605_20261228T110811Z_Studio_D8C18_last.log"));
     }
 
     #[test]

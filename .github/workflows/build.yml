@@ -82,5 +82,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cheesestrap-setup
-          path: installer/output/Cheesestrap-Setup-*.exe
+          path: installer/output/Cheesestrap-Setup.exe
           if-no-files-found: error

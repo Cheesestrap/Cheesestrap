@@ -93,7 +93,7 @@ Every release carries a `version.txt` next to the setup:
 
 ```
 version=2026-10-08-1436
-file=Cheesestrap-Setup-2026-10-08-1436-x64.exe
+file=Cheesestrap-Setup.exe
 size=7949423
 sha256=...
 ```
@@ -101,6 +101,9 @@ sha256=...
 The app reads it on every start, every half hour while it stays open, and from
 `check for updates` in the settings. If the file is missing it falls back to the
 github api. Only an installed copy updates itself.
+
+The setup with a date in its name is the same file. Builds up to 2026-12-28-1109
+look for that name, so it stays around until those are gone.
 
 ## CI
 

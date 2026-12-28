@@ -12,7 +12,7 @@ $ErrorActionPreference = "Stop"
 if (-not $Version) { throw "no version given, run stamp-version.ps1 first" }
 
 $out = Join-Path $PSScriptRoot "output"
-$setup = Get-Item (Join-Path $out "Cheesestrap-Setup-$Version-x64.exe")
+$setup = Get-Item (Join-Path $out "Cheesestrap-Setup.exe")
 $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 
 @(

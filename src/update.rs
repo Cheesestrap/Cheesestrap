@@ -12,6 +12,8 @@ use crate::app::WorkerMsg;
 /// has no hourly quota, unlike the api, so it can be asked on every start.
 const VERSION_TXT: &str =
     "https://github.com/nenquen/cheesestrap/releases/download/release/version.txt";
+/// The setup, under the same name in every release.
+const SETUP: &str = "Cheesestrap-Setup.exe";
 const DOWNLOADS: &str = "https://github.com/nenquen/cheesestrap/releases/download/release";
 
 /// Only the fallback, for a release that carries no version.txt.
@@ -73,7 +75,7 @@ pub fn newer(candidate: &str, base: &str) -> bool {
 /// Shows the stamp the way people write dates, `08-10-2026 14:36`.
 ///
 /// The stored stamp stays `2026-10-08-1436` on purpose. Day first does not
-/// survive a numeric compare of the parts, and the file name carries the stamp,
+/// survive a numeric compare of the parts, and every installed build compares it,
 /// so reordering it would leave every build that is already installed unable to
 /// tell that a newer one exists. Only the display is reordered.
 pub fn pretty(version: &str) -> String {
@@ -99,26 +101,30 @@ fn header_num(res: &reqwest::blocking::Response, name: &str) -> Option<u64> {
     res.headers().get(name)?.to_str().ok()?.parse().ok()
 }
 
-/// Pulls the version out of `Cheesestrap-Setup-2026-10-08-1415-x64.exe`. The
-/// tag itself is always just "release", so the asset name is what carries it.
-fn version_from_asset(name: &str) -> Option<String> {
-    let rest = name.strip_prefix("Cheesestrap-Setup-")?;
-    let rest = rest.strip_suffix(".exe")?;
-    let rest = rest.strip_suffix("-x64").unwrap_or(rest);
-    let parts: Vec<&str> = rest.split('-').collect();
-    let looks_stamped = parts.len() == 4
-        && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
-    if !looks_stamped {
-        return None;
-    }
-    Some(rest.to_string())
+/// Whether this looks like `2026-10-08-1415`.
+fn is_stamp(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('-').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Pulls the version out of a release title, `cheesestrap 2026-10-08-1415`. The
+/// tag is always just "release" and the setup has no version in its name.
+fn version_from_title(title: &str) -> Option<String> {
+    title
+        .split_whitespace()
+        .last()
+        .filter(|v| is_stamp(v))
+        .map(str::to_string)
 }
 
 /// Reads version.txt, `key=value` per line:
 ///
 /// ```text
 /// version=2026-10-08-1415
-/// file=Cheesestrap-Setup-2026-10-08-1415-x64.exe
+/// file=Cheesestrap-Setup.exe
 /// size=7949423
 /// sha256=81ae...
 /// ```
@@ -133,8 +139,8 @@ fn parse_version_txt(text: &str) -> Option<Release> {
     };
     let version = get("version")?;
     let asset_name = get("file")?;
-    // also rules out a path in the file name, only digits fit the pattern
-    if version_from_asset(&asset_name)? != version {
+    // the file name ends up in a path, so nothing but our own setup will do
+    if !is_stamp(&version) || asset_name != SETUP {
         return None;
     }
     Some(Release {
@@ -223,26 +229,14 @@ fn parse_release(release: &serde_json::Value) -> Option<Release> {
         return None;
     }
     let assets = release["assets"].as_array()?;
-    // prefer the setup exe, it is the thing we can actually install
-    let pick = assets
-        .iter()
-        .find(|a| {
-            a["name"]
-                .as_str()
-                .is_some_and(|n| n.starts_with("Cheesestrap-Setup-"))
-        })
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".exe")))
-        })?;
+    let pick = assets.iter().find(|a| a["name"].as_str() == Some(SETUP))?;
     let asset_name = pick["name"].as_str()?.to_string();
     let asset_url = pick["browser_download_url"].as_str()?.to_string();
     if asset_url.is_empty() {
         return None;
     }
     Some(Release {
-        version: version_from_asset(&asset_name)?,
+        version: version_from_title(release["name"].as_str()?)?,
         asset_name,
         asset_url,
         size: pick["size"].as_u64().unwrap_or(0),
@@ -353,24 +347,24 @@ mod tests {
     fn version_txt_is_read_strictly() {
         let hash = "AB".repeat(32);
         let good = format!(
-            "version=2026-10-08-1415\r\nfile=Cheesestrap-Setup-2026-10-08-1415-x64.exe\r\nsize=42\r\nsha256={hash}\r\n"
+            "version=2026-10-08-1415\r\nfile=Cheesestrap-Setup.exe\r\nsize=42\r\nsha256={hash}\r\n"
         );
         let rel = parse_version_txt(&good).unwrap();
         assert_eq!(rel.version, "2026-10-08-1415");
         assert_eq!(rel.size, 42);
         assert_eq!(rel.sha256, Some("ab".repeat(32)));
-        assert!(rel.asset_url.ends_with("/release/Cheesestrap-Setup-2026-10-08-1415-x64.exe"));
+        assert!(rel.asset_url.ends_with("/release/Cheesestrap-Setup.exe"));
 
-        // no hash, wrong file for the version, a path, a github error page
+        // no hash, not a version, a path, a github error page
         assert!(parse_version_txt(&good.replace("sha256", "md5")).is_none());
-        assert!(parse_version_txt(&good.replace("version=2026", "version=2027")).is_none());
+        assert!(parse_version_txt(&good.replace("version=2026", "version=v2026")).is_none());
         assert!(parse_version_txt(&good.replace("file=", "file=..\\")).is_none());
         assert!(parse_version_txt("<html>Not Found</html>").is_none());
     }
 
     #[test]
     fn stamps_display_nicely() {
-        // day first on screen, iso in the file name
+        // day first on screen, iso underneath
         assert_eq!(pretty("2026-10-08-1415"), "08-10-2026 14:15");
         assert_eq!(pretty("2026-01-02-0304"), "02-01-2026 03:04");
         // anything that is not a stamp is left alone
@@ -379,15 +373,26 @@ mod tests {
     }
 
     #[test]
-    fn asset_name_carries_the_stamp() {
-        assert_eq!(
-            version_from_asset("Cheesestrap-Setup-2026-10-08-1415-x64.exe").as_deref(),
-            Some("2026-10-08-1415")
-        );
-        // the old hand written scheme is not a stamp, skip it rather than
-        // treating "1.0.10" as a version from the year 1
-        assert!(version_from_asset("Cheesestrap-Setup-1.0.10-x64.exe").is_none());
-        assert!(version_from_asset("cheesestrap notes.txt").is_none());
-        assert!(version_from_asset("Cheesestrap-Setup-x64.exe").is_none());
+    fn a_release_is_read_from_the_api() {
+        let release = |title: &str, file: &str| {
+            serde_json::json!({
+                "name": title,
+                "assets": [
+                    { "name": "version.txt", "browser_download_url": "https://x/v" },
+                    // the copy for builds that look for a date in the name
+                    {
+                        "name": "Cheesestrap-Setup-2026-10-08-1415-x64.exe",
+                        "browser_download_url": "https://x/old",
+                    },
+                    { "name": file, "browser_download_url": "https://x/s", "size": 7 },
+                ],
+            })
+        };
+        let rel = parse_release(&release("cheesestrap 2026-10-08-1415", SETUP)).unwrap();
+        assert_eq!(rel.version, "2026-10-08-1415");
+        assert_eq!(rel.asset_url, "https://x/s");
+        assert!(parse_release(&release("cheesestrap", SETUP)).is_none());
+        assert!(parse_release(&release("cheesestrap 1.0.10", SETUP)).is_none());
+        assert!(parse_release(&release("cheesestrap 2026-10-08-1415", "a.exe")).is_none());
     }
 }
