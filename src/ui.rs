@@ -56,8 +56,9 @@ fn log_style(line: &str) -> Style {
 }
 
 fn status_lines(app: &App) -> Vec<Line<'_>> {
-    let installed = app.installed.as_deref().unwrap_or("none");
-    let latest = app.latest.as_deref().unwrap_or("...");
+    let v = app.versions(app.page());
+    let installed = v.installed.as_deref().unwrap_or("none");
+    let latest = v.latest.as_deref().unwrap_or("...");
     vec![
         Line::from(vec![
             Span::styled("cheesestrap: ", Style::default().fg(DIM)),
@@ -212,7 +213,7 @@ fn draw_main(
         .constraints([Constraint::Percentage(24), Constraint::Percentage(76)])
         .split(area);
 
-    let items = ["play roblox", "settings", "quit"];
+    let items = ["play roblox", "roblox studio", "settings", "quit"];
     let inner_h = cols[0].height.saturating_sub(2) as usize;
     let pad_top = 1.min(inner_h.saturating_sub(items.len()));
     let mut list_items: Vec<ListItem> = Vec::new();
@@ -261,7 +262,7 @@ fn draw_main(
     let launch_idx = right.len() - 1;
 
     f.render_widget(
-        Paragraph::new(status_lines(app)).block(panel("status")),
+        Paragraph::new(status_lines(app)).block(panel(app.page().name())),
         right[0],
     );
 
@@ -427,7 +428,7 @@ fn draw_settings(
             2 => "show the game you are playing on discord.",
             3 => "ask github for a newer cheesestrap.",
             4 => "download and install the webview2 runtime roblox needs.",
-            _ => "closes and deletes roblox and roblox studio, with their settings.",
+            _ => "closes and deletes roblox and studio. save your studio work first.",
         };
         let dy = area.y + 1 + rows.len() as u16 + 1;
         if dy < area.y + area.height {

@@ -42,12 +42,13 @@ impl CheeseApp {
         }
 
         let app = &self.app;
+        let name = app.launching_what.name();
         let title = if app.game.is_some() {
-            "starting roblox"
+            format!("starting {name}")
         } else if app.progress.is_some() {
-            "installing roblox"
+            format!("installing {name}")
         } else {
-            "getting ready"
+            "getting ready".to_string()
         };
         let line = |y: f32, text: &str, size: f32, c| {
             painter.text(
@@ -58,7 +59,7 @@ impl CheeseApp {
                 color(c),
             );
         };
-        line(152.0, title, 17.0, theme::CHEESE);
+        line(152.0, &title, 17.0, theme::CHEESE);
         if let Some(name) = &app.joining {
             line(175.0, name, 13.0, theme::CREAM);
         }

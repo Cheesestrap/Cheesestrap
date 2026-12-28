@@ -40,12 +40,14 @@ Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\cheesestrap"; Filename: "{app}\{#MyAppExe}"
+Name: "{autoprograms}\cheesestrap studio"; Filename: "{app}\{#MyAppExe}"; Parameters: "-studio"
 Name: "{autodesktop}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\clients"
 Type: filesandordirs; Name: "{app}\logs"
 Type: files; Name: "{app}\settings.json"
+Type: filesandordirs; Name: "{localappdata}\Cheesestrap"
 Type: files; Name: "{%TEMP}\cheesestrap-*"
 Type: dirifempty; Name: "{app}"
 
@@ -59,6 +61,14 @@ Name: desktopicon; Description: "Create a &desktop icon"; Flags: unchecked
 Filename: "{app}\{#MyAppExe}"; Description: "Launch cheesestrap"; Flags: nowait runascurrentuser
 
 [Code]
+procedure ForgetPlaceType(const Ext: String);
+var
+  Cls: String;
+begin
+  if RegQueryStringValue(HKCU, 'SOFTWARE\Classes\' + Ext, '', Cls) and (Cls = 'Roblox.Place') then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\' + Ext);
+end;
+
 function ProtoPointsToUs(const Proto: String): Boolean;
 var
   Cmd: String;
@@ -89,9 +99,27 @@ end;
 
 { The clients live in our folder, so a running game would keep half of it on
   disk. Ask before closing one, a silent uninstall just goes ahead. }
+function StudioRuns(): Boolean;
+var
+  Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'),
+    '/C tasklist /FI "IMAGENAME eq RobloxStudioBeta.exe" | find /I "RobloxStudioBeta"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+{ Studio may hold unsaved work, so that one is never closed for the user. }
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
+  while StudioRuns() do
+    if SuppressibleMsgBox(
+      'Roblox Studio is open. Save your work, close it and try again.',
+      mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
   if FindWindowByWindowName('Roblox') <> 0 then
     Result := SuppressibleMsgBox(
       'Roblox is running and has to be closed first. Close it and continue?',
@@ -114,5 +142,15 @@ begin
       RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\roblox');
     if ProtoPointsToUs('roblox-player') then
       RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\roblox-player');
+    if ProtoPointsToUs('roblox-studio') then
+      RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\roblox-studio');
+    if ProtoPointsToUs('roblox-studio-auth') then
+      RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\roblox-studio-auth');
+    if ProtoPointsToUs('Roblox.Place') then
+    begin
+      ForgetPlaceType('.rbxl');
+      ForgetPlaceType('.rbxlx');
+      RegDeleteKeyIncludingSubkeys(HKCU, 'SOFTWARE\Classes\Roblox.Place');
+    end;
   end;
 end;

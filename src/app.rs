@@ -1,7 +1,15 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
+use crate::product::{Product, Request};
 use crate::roblox;
+
+/// What is installed and what roblox currently ships.
+#[derive(Default, Clone)]
+pub struct Versions {
+    pub installed: Option<String>,
+    pub latest: Option<String>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
@@ -12,8 +20,8 @@ pub enum Focus {
 pub enum WorkerMsg {
     Log(String),
     Versions {
-        installed: Option<String>,
-        latest: Option<String>,
+        player: Versions,
+        studio: Versions,
     },
     Progress {
         done: u64,
@@ -24,7 +32,8 @@ pub enum WorkerMsg {
     InstallFailed(String),
     /// Name of the game the website launch is for.
     Joining(String),
-    Launched(Result<crate::game::Game, String>),
+    /// `None` when there is no window to wait for.
+    Launched(Result<Option<crate::game::Game>, String>),
     Uninstalled(Vec<String>),
     WebviewFixed(Vec<String>),
     /// `Ok(None)` means already up to date.
@@ -109,11 +118,13 @@ pub struct App {
     pub webview_ok: bool,
     pub log_view_end: Option<usize>,
     pub hover: Option<(u8, usize)>,
-    pub protocol_url: Option<String>,
+    pub request: Option<Request>,
+    /// What the splash is about.
+    pub launching_what: Product,
     pub extra_args: String,
     pub editing_args: bool,
-    pub installed: Option<String>,
-    pub latest: Option<String>,
+    pub player: Versions,
+    pub studio: Versions,
     pub log: Vec<String>,
     pub busy: bool,
     pub ctx_close_requested: bool,
@@ -162,11 +173,12 @@ impl App {
             webview_ok: matches!(roblox::webview2_state(), roblox::Webview2State::Ok(_)),
             log_view_end: None,
             hover: None,
-            protocol_url: None,
+            request: None,
+            launching_what: Product::Player,
             extra_args: String::new(),
             editing_args: false,
-            installed: None,
-            latest: None,
+            player: Versions::default(),
+            studio: Versions::default(),
             log: vec![
                 "welcome to cheesestrap.".to_string(),
                 App::webview2_summary(),
@@ -188,7 +200,23 @@ impl App {
     }
 
     pub fn show_settings(&self) -> bool {
-        self.menu_idx == 1
+        self.menu_idx == 2
+    }
+
+    /// The product the open page is about.
+    pub fn page(&self) -> Product {
+        if self.menu_idx == 1 {
+            Product::Studio
+        } else {
+            Product::Player
+        }
+    }
+
+    pub fn versions(&self, product: Product) -> &Versions {
+        match product {
+            Product::Player => &self.player,
+            Product::Studio => &self.studio,
+        }
     }
 
     pub fn save(&self) {
@@ -416,12 +444,18 @@ impl App {
         self.busy = true;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let latest = roblox::fetch_latest_guid().ok();
-            let installed = latest
-                .clone()
-                .filter(|g| roblox::client_ok(g))
-                .or_else(roblox::latest_installed);
-            let _ = tx.send(WorkerMsg::Versions { installed, latest });
+            let look = |product| {
+                let latest = roblox::fetch_latest_guid(product).ok();
+                let installed = latest
+                    .clone()
+                    .filter(|g| roblox::client_ok(product, g))
+                    .or_else(|| roblox::latest_installed(product));
+                Versions { installed, latest }
+            };
+            let _ = tx.send(WorkerMsg::Versions {
+                player: look(Product::Player),
+                studio: look(Product::Studio),
+            });
         });
     }
 
@@ -429,40 +463,48 @@ impl App {
         if self.busy {
             return "working";
         }
-        match (&self.installed, &self.latest) {
+        let product = self.page();
+        let open = match product {
+            Product::Player => "play",
+            Product::Studio => "open studio",
+        };
+        let v = self.versions(product);
+        match (&v.installed, &v.latest) {
             (Some(a), Some(b)) if a == b => {
-                if roblox::client_ok(a) {
-                    "play"
+                if roblox::client_ok(product, a) {
+                    open
                 } else {
                     "update"
                 }
             }
             (None, Some(_)) => "install",
             (Some(_), Some(_)) => "update",
-            _ => "play",
+            _ => open,
         }
     }
 
+    /// The button on the open page.
     pub fn play(&mut self) {
-        self.run(None);
+        self.run(Request::Open(self.page()));
     }
 
-    pub fn play_with_url(&mut self, url: String) {
-        self.run(Some(url));
-    }
-
-    fn run(&mut self, join_url: Option<String>) {
+    pub fn run(&mut self, request: Request) {
+        let product = request.product();
         if self.busy {
             return;
         }
         self.busy = true;
         self.launching = true;
+        self.launching_what = product;
         self.game = None;
         self.joining = None;
         self.logged_pct = 0;
         let tx = self.tx.clone();
         // only decoration, so it must not hold up the launch
-        if let Some(place) = join_url.as_deref().and_then(crate::game::place_in_url) {
+        if let Some(place) = match &request {
+            Request::Url(Product::Player, url) => crate::game::place_in_url(url),
+            _ => None,
+        } {
             let tx = tx.clone();
             thread::spawn(move || {
                 if let Some(g) = crate::game::game_at(place) {
@@ -470,14 +512,16 @@ impl App {
                 }
             });
         }
-        let extra_args = self.extra_args.clone();
+        let mut args = request.launch_args();
+        args.extend(self.extra_args.split_whitespace().map(String::from));
         thread::spawn(move || {
             let _ = tx.send(WorkerMsg::Log("checking for updates...".to_string()));
-            let latest = match roblox::fetch_latest_guid() {
+            let latest = match roblox::fetch_latest_guid(product) {
                 Ok(g) => g,
                 Err(e) => {
                     // a complete client we already have beats not playing
-                    let Some(g) = roblox::latest_installed().filter(|g| roblox::client_ok(g))
+                    let Some(g) = roblox::latest_installed(product)
+                        .filter(|g| roblox::client_ok(product, g))
                     else {
                         let _ = tx.send(WorkerMsg::InstallFailed(format!(
                             "version check failed: {e}"
@@ -490,12 +534,14 @@ impl App {
                     g
                 }
             };
-            if !roblox::client_ok(&latest) {
+            if !roblox::client_ok(product, &latest) {
                 let _ = tx.send(WorkerMsg::Log(format!("updating to {latest}...")));
-                if let Err(e) = roblox::download_client(&latest, &tx) {
+                if let Err(e) = roblox::download_client(product, &latest, &tx) {
                     let _ = tx.send(WorkerMsg::InstallFailed(e));
                     return;
                 }
+                // the first studio brings its links and place files along
+                roblox::register_protocols();
                 let _ = tx.send(WorkerMsg::Installed(latest.clone()));
             }
             if let Err(e) = roblox::ensure_loader_dll(&latest, &tx) {
@@ -504,12 +550,13 @@ impl App {
                 ))));
                 return;
             }
-            let launched = match &join_url {
-                Some(u) => roblox::launch_with_url(&latest, u),
-                None => roblox::launch(&latest, &extra_args),
-            };
+            // a login only gets passed on to the studio that is already open, the
+            // process that does it is gone again before there is a window
+            let followed = !matches!(request, Request::StudioLogin(_));
             let _ = tx.send(WorkerMsg::Launched(
-                launched.map(crate::game::Game::watch),
+                roblox::launch(product, &latest, &args).map(|pid| {
+                    followed.then(|| crate::game::Game::watch(product, pid))
+                }),
             ));
         });
     }
@@ -527,7 +574,10 @@ impl App {
                 self.close_at = Some(std::time::Instant::now());
             }
         } else if game.gone() {
-            self.launch_failed("launch failed: roblox closed before its window came up.".into());
+            self.launch_failed(format!(
+                "launch failed: {} closed before its window came up.",
+                self.launching_what.name()
+            ));
         }
     }
 
@@ -536,15 +586,22 @@ impl App {
         self.busy = false;
         self.launching = false;
         self.game = None;
-        self.menu_idx = 0;
+        self.menu_idx = match self.launching_what {
+            Product::Player => 0,
+            Product::Studio => 1,
+        };
         self.push_log(why);
     }
 
     fn client_ready(&mut self, guid: String) {
         self.push_log(format!("ready: {guid}"));
         // the launch check may have found a newer build than startup did
-        self.latest = Some(guid.clone());
-        self.installed = Some(guid);
+        let v = match self.launching_what {
+            Product::Player => &mut self.player,
+            Product::Studio => &mut self.studio,
+        };
+        v.latest = Some(guid.clone());
+        v.installed = Some(guid);
         self.refresh_flags();
     }
 
@@ -555,9 +612,9 @@ impl App {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WorkerMsg::Log(line) => self.push_log(line),
-                WorkerMsg::Versions { installed, latest } => {
-                    self.installed = installed;
-                    self.latest = latest;
+                WorkerMsg::Versions { player, studio } => {
+                    self.player = player;
+                    self.studio = studio;
                     self.busy = false;
                     self.refresh_flags();
                     self.push_log("version info refreshed.".to_string());
@@ -583,13 +640,17 @@ impl App {
                 WorkerMsg::Joining(name) => self.joining = Some(name),
                 WorkerMsg::Launched(Ok(game)) => {
                     self.busy = false;
-                    self.game = Some(game);
-                    self.push_log("roblox launched. have fun!");
+                    self.push_log(format!("{} launched. have fun!", self.launching_what.name()));
+                    if game.is_none() {
+                        self.close_at = Some(std::time::Instant::now());
+                    }
+                    self.game = game;
                 }
                 WorkerMsg::Launched(Err(e)) => self.launch_failed(format!("launch failed: {e}")),
                 WorkerMsg::Uninstalled(lines) => {
                     self.busy = false;
-                    self.installed = None;
+                    self.player.installed = None;
+                    self.studio.installed = None;
                     for line in lines {
                         self.push_log(line);
                     }

@@ -21,6 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::discord;
 use crate::game::Shared;
+use crate::spawn::wide;
 
 const WM_TRAY: u32 = WM_APP + 1;
 
@@ -98,10 +99,6 @@ pub fn run(shared: Arc<Shared>) {
 
 fn shared() -> Option<Arc<Shared>> {
     TRAY.with_borrow(|t| t.as_ref().map(|t| t.shared.clone()))
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
 }
 
 fn game_name(shared: &Shared) -> Option<String> {

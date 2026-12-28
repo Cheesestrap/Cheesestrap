@@ -12,6 +12,7 @@ there is no console and no terminal window behind it.
 
 - Installs and updates roblox by itself, no official installer involved
 - The play button on the roblox website launches straight into the game
+- Roblox Studio on its own page, with studio links, logins and place files
 - A small launch screen with the game name and progress until roblox is up
 - Shows the game you are playing on discord, on by default
 - A tray icon while you play: game page, discord switch, close roblox, quit
@@ -65,6 +66,19 @@ Everything lives next to the exe, so under `C:\Program Files\Cheesestrap`:
 - `clients/` downloaded roblox builds, one folder per version guid
 - `logs/` log files, only written when the setting is on
 - `settings.json`
+
+Only the web data of the roblox login lives elsewhere, in
+`%LOCALAPPDATA%\Cheesestrap\WebView2`, because webview2 cannot write under
+program files.
+
+## Studio
+
+The studio page installs, updates and opens Roblox Studio the same way as the
+player. From the first install on cheesestrap also opens the edit button on the
+website and `.rbxl` and `.rbxlx` files, until then those stay with whatever
+opened them before. The first download is around 600 MB.
+
+Roblox and studio run as the normal user, only cheesestrap itself is elevated.
 
 ## Discord and the tray icon
 

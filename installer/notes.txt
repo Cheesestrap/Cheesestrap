@@ -12,6 +12,9 @@ this build:
 - discord rich presence for the game you are playing, can be turned off
 - a tray icon while roblox runs, with the game page, the discord switch, close
   roblox and quit
+- roblox studio support: own page, website edit button, logins, place files and
+  a start menu entry
+- roblox no longer runs as admin
 - updates are found on every start through version.txt, no more half hour wait,
   and the setup is checked against its sha256 before it runs
 - check for updates by hand from the settings

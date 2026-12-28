@@ -5,6 +5,8 @@ mod discord;
 mod game;
 mod roblox;
 mod net;
+mod product;
+mod spawn;
 mod splash;
 mod tray;
 mod theme;
@@ -17,6 +19,7 @@ use crossterm::event::KeyCode;
 use ratatui::{backend::TestBackend, Terminal};
 
 use app::{App, Focus};
+use product::Request;
 use ui::{HotAction, HotZone};
 
 const COLS: u16 = 100;
@@ -63,8 +66,11 @@ impl CheeseApp {
     fn new(ctx: &egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(tx, rx);
-        app.protocol_url = roblox::protocol_url_from_args();
-        app.launching = app.protocol_url.is_some();
+        app.request = Request::from_args();
+        if let Some(r) = &app.request {
+            app.launching = true;
+            app.launching_what = r.product();
+        }
         app.refresh_versions();
         app.check_update();
         let backend = TestBackend::new(COLS, ROWS);
@@ -81,7 +87,7 @@ impl CheeseApp {
     fn activate_action(&mut self) {
         match self.app.action_idx {
             1 => self.app.play(),
-            _ => match roblox::open_folder() {
+            _ => match roblox::open_folder(self.app.page()) {
                 Ok(()) => self.app.push_log("opened roblox folder.".to_string()),
                 Err(e) => self.app.push_log(format!("folder failed: {e}")),
             },
@@ -129,13 +135,13 @@ impl CheeseApp {
                         app.ctx_close_requested = true;
                     }
                     KeyCode::Char('s') => {
-                        app.menu_idx = 1;
+                        app.menu_idx = 2;
                         app.focus = Focus::Content;
                     }
                     KeyCode::Up => app.menu_idx = app.menu_idx.saturating_sub(1),
-                    KeyCode::Down => app.menu_idx = (app.menu_idx + 1).min(2),
+                    KeyCode::Down => app.menu_idx = (app.menu_idx + 1).min(3),
                     KeyCode::Enter => match app.menu_idx {
-                        0 | 1 => app.focus = Focus::Content,
+                        0..=2 => app.focus = Focus::Content,
                         _ => app.ctx_close_requested = true,
                     },
                     _ => {}
@@ -196,7 +202,7 @@ impl CheeseApp {
         });
         match zone.map(|z| z.action) {
             Some(HotAction::Menu(i)) => {
-                let i = i.min(2);
+                let i = i.min(3);
                 self.app.menu_idx = i;
                 self.app.focus = Focus::Menu;
                 self.handle_key(KeyCode::Enter);
@@ -229,51 +235,43 @@ fn rat_to_egui(c: ratatui::style::Color) -> egui::Color32 {
 /// Returns immediately when already admin or on any failure.
 #[cfg(windows)]
 fn ensure_admin() {
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
 
-    unsafe {
-        let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == FALSE {
-            return;
-        }
-        let mut elev: TOKEN_ELEVATION = std::mem::zeroed();
-        let mut size = 0u32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            &mut elev as *mut _ as *mut _,
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-            &mut size,
-        );
-        CloseHandle(token);
-        if ok == FALSE || elev.TokenIsElevated == 0 {
-            if let Ok(exe) = std::env::current_exe() {
-                let exe_w: Vec<u16> =
-                    exe.to_string_lossy().encode_utf16().chain([0]).collect();
-                let op: Vec<u16> = "runas\0".encode_utf16().collect();
-                let params = roblox::protocol_url_from_args()
-                    .map(|u| format!("-player {}", roblox::quote_arg(&u)))
-                    .unwrap_or_default();
-                let params_w: Vec<u16> = params.encode_utf16().chain([0]).collect();
-                let r = ShellExecuteW(
-                    std::ptr::null_mut(),
-                    op.as_ptr(),
-                    exe_w.as_ptr(),
-                    params_w.as_ptr(),
-                    std::ptr::null(),
-                    1,
-                );
-                if r as usize > 32 {
-                    std::process::exit(0);
-                }
-            }
-        }
+    if spawn::is_elevated() {
+        return;
     }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe = spawn::wide(&exe.to_string_lossy());
+    let verb = spawn::wide("runas");
+    let params = Request::from_args().map(|r| r.to_params()).unwrap_or_default();
+    let params = spawn::wide(&params);
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            exe.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if r as usize > 32 {
+        std::process::exit(0);
+    }
+}
+
+/// Passes a studio login straight on. The studio waiting for it is already
+/// installed and open, so there is nothing to update, show or elevate for.
+fn hand_over_login() -> bool {
+    let Some(r @ Request::StudioLogin(_)) = Request::from_args() else {
+        return false;
+    };
+    let studio = product::Product::Studio;
+    roblox::latest_installed(studio)
+        .filter(|g| roblox::client_ok(studio, g))
+        .is_some_and(|g| roblox::launch(studio, &g, &r.launch_args()).is_ok())
 }
 
 impl CheeseApp {
@@ -473,9 +471,9 @@ impl eframe::App for CheeseApp {
         // not gated on a known latest version: if that lookup failed the launch
         // retries it and reports the error instead of silently waiting forever
         if !self.app.busy {
-            if let Some(url) = self.app.protocol_url.take() {
-                self.app.push_log("website launch detected.".to_string());
-                self.app.play_with_url(url);
+            if let Some(request) = self.app.request.take() {
+                self.app.push_log("launch request detected.");
+                self.app.run(request);
             }
         }
         self.app.follow_launch();
@@ -639,12 +637,15 @@ fn load_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    if hand_over_login() {
+        return Ok(());
+    }
     // before elevating: with a separate admin account the elevated copy has a
     // different HKCU, and the browser would never see the handler
     roblox::register_protocols();
     #[cfg(windows)]
     ensure_admin();
-    let size = if roblox::protocol_url_from_args().is_some() {
+    let size = if Request::from_args().is_some() {
         splash::SIZE
     } else {
         egui::vec2(785.0, 494.0)

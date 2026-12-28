@@ -4,13 +4,13 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::discord::{self, Activity};
+use crate::product::Product;
 
 /// The game being watched and the tray icon that goes with it. The process
 /// outlives its window for as long as that icon is up.
@@ -36,36 +36,44 @@ pub struct Game {
 }
 
 impl Game {
-    /// Takes over a freshly started roblox: follows what is played, tells
-    /// discord and puts up the tray icon.
-    pub fn watch(mut child: Child) -> Self {
+    /// Takes over a freshly started roblox. For the player that means following
+    /// what is played, telling discord and putting up the tray icon, studio is
+    /// only followed until its window is up.
+    pub fn watch(product: Product, pid: u32) -> Self {
         let shared = Arc::new(Shared {
-            pid: child.id(),
+            pid,
             playing: Mutex::new(None),
             gone: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         });
         let s = shared.clone();
+        let alive = move || crate::spawn::is_running(pid, product.exe());
         std::thread::spawn(move || {
-            let mut feed = Feed::new(s.clone());
-            while matches!(child.try_wait(), Ok(None)) && !s.done() {
-                feed.tick();
+            let mut feed = (product == Product::Player).then(|| Feed::new(s.clone()));
+            while alive() && !s.done() {
+                if let Some(f) = feed.as_mut() {
+                    f.tick();
+                }
                 std::thread::sleep(Duration::from_millis(500));
             }
-            if !matches!(child.try_wait(), Ok(None)) {
+            if !alive() {
                 s.gone.store(true, Ordering::Relaxed);
             }
         });
+        let game = Self {
+            started: Instant::now(),
+            shared: shared.clone(),
+        };
+        if product == Product::Studio {
+            return game;
+        }
         let s = shared.clone();
         let tray = std::thread::spawn(move || crate::tray::run(s));
         // a second game from the same window takes the place of the first
         if let Some((old, _)) = CURRENT.lock().unwrap().replace((shared.clone(), tray)) {
             old.quit.store(true, Ordering::Relaxed);
         }
-        Self {
-            started: Instant::now(),
-            shared,
-        }
+        game
     }
 
     pub fn gone(&self) -> bool {

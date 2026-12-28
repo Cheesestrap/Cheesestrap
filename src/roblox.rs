@@ -2,13 +2,14 @@ use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::mpsc::Sender;
 
 use crate::app::WorkerMsg;
+use crate::product::Product;
 
 const VERSION_API: &str =
-    "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer";
+    "https://clientsettingscdn.roblox.com/v2/client-version";
 const SETUP_CDN: &str = "https://setup.rbxcdn.com";
 
 const APP_SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings>\r\n\t<ContentFolder>content</ContentFolder>\r\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\r\n</Settings>\r\n";
@@ -26,7 +27,7 @@ pub fn clients_dir() -> Option<PathBuf> {
     app_base_dir().map(|d| d.join("clients"))
 }
 
-pub fn installed_guids() -> Vec<String> {
+pub fn installed_guids(product: Product) -> Vec<String> {
     let mut out = Vec::new();
     let Some(dir) = clients_dir() else {
         return out;
@@ -36,7 +37,7 @@ pub fn installed_guids() -> Vec<String> {
     };
     for e in entries.flatten() {
         if let Some(name) = e.file_name().to_str() {
-            if name.starts_with("version-") && e.path().join("RobloxPlayerBeta.exe").exists() {
+            if name.starts_with("version-") && e.path().join(product.exe()).exists() {
                 out.push(name.to_string());
             }
         }
@@ -46,30 +47,26 @@ pub fn installed_guids() -> Vec<String> {
 
 /// The most recently installed client. Guids are hashes, so their order says
 /// nothing about age and the folder time has to decide.
-pub fn latest_installed() -> Option<String> {
+pub fn latest_installed(product: Product) -> Option<String> {
     let dir = clients_dir()?;
-    installed_guids()
+    installed_guids(product)
         .into_iter()
         .max_by_key(|g| fs::metadata(dir.join(g)).and_then(|m| m.modified()).ok())
 }
 
 /// AppSettings.xml is written last, so without it the download was cut short.
-pub fn client_ok(guid: &str) -> bool {
+pub fn client_ok(product: Product, guid: &str) -> bool {
     let Some(dir) = clients_dir().map(|d| d.join(guid)) else {
         return false;
     };
-    dir.join("RobloxPlayerBeta.exe").exists()
+    dir.join(product.exe()).exists()
         && dir.join("content").exists()
         && dir.join("AppSettings.xml").exists()
 }
 
-pub fn player_exe(guid: &str) -> Option<PathBuf> {
-    clients_dir().map(|d| d.join(guid).join("RobloxPlayerBeta.exe"))
-}
-
-pub fn fetch_latest_guid() -> Result<String, String> {
+pub fn fetch_latest_guid(product: Product) -> Result<String, String> {
     let res: serde_json::Value = crate::net::client()
-        .get(VERSION_API)
+        .get(format!("{VERSION_API}/{}", product.binary_type()))
         .send()
         .map_err(|e| e.to_string())?
         .json()
@@ -118,7 +115,7 @@ fn fetch_manifest(guid: &str) -> Result<Vec<Package>, String> {
 
 fn package_subdir(name: &str) -> Option<&'static str> {
     Some(match name {
-        "RobloxApp.zip" | "Libraries.zip" | "redist.zip" | "WebView2.zip" => "",
+        "RobloxApp.zip" | "RobloxStudio.zip" | "LibrariesQt5.zip" | "Libraries.zip" | "redist.zip" | "WebView2.zip" => "",
         "shaders.zip" => "shaders",
         "ssl.zip" => "ssl",
         "content-avatar.zip" => "content/avatar",
@@ -139,6 +136,20 @@ fn package_subdir(name: &str) -> Option<&'static str> {
         "extracontent-models.zip" => "ExtraContent/models",
         "extracontent-textures.zip" => "ExtraContent/textures",
         "extracontent-places.zip" => "ExtraContent/places",
+        // studio only from here on
+        "content-studio_svg_textures.zip" => "content/studio_svg_textures",
+        "content-qt_translations.zip" => "content/qt_translations",
+        "content-api-docs.zip" => "content/api_docs",
+        "extracontent-scripts.zip" => "ExtraContent/scripts",
+        "studiocontent-models.zip" => "StudioContent/models",
+        "studiocontent-textures.zip" => "StudioContent/textures",
+        "BuiltInPlugins.zip" => "BuiltInPlugins",
+        "BuiltInStandalonePlugins.zip" => "BuiltInStandalonePlugins",
+        "ApplicationConfig.zip" => "ApplicationConfig",
+        "Plugins.zip" => "Plugins",
+        "Qml.zip" => "Qml",
+        "StudioFonts.zip" => "StudioFonts",
+        "RibbonConfig.zip" => "RibbonConfig",
         _ => return None,
     })
 }
@@ -174,10 +185,14 @@ fn lock_clients(tx: &Sender<WorkerMsg>) -> Result<fs::File, String> {
     }
 }
 
-pub fn download_client(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), String> {
+pub fn download_client(
+    product: Product,
+    guid: &str,
+    tx: &Sender<WorkerMsg>,
+) -> Result<(), String> {
     let _lock = lock_clients(tx)?;
     // whoever held the lock may have just installed this very version
-    if client_ok(guid) {
+    if client_ok(product, guid) {
         return Ok(());
     }
     let pkgs: Vec<Package> = fetch_manifest(guid)?
@@ -261,6 +276,7 @@ pub fn uninstall() -> Vec<String> {
     let folders = [
         (clients_dir(), "our clients folder"),
         (roblox_appdata(), "roblox appdata folder"),
+        (webview_data_dir(), "roblox web data"),
     ];
     for (dir, what) in folders {
         let Some(dir) = dir.filter(|d| d.exists()) else {
@@ -287,6 +303,12 @@ pub fn uninstall() -> Vec<String> {
     }
     done.push("uninstall finished.".to_string());
     done
+}
+
+/// The data folder every roblox we start gets for its web pages. Being outside
+/// the client folder it also survives a roblox update.
+fn webview_data_dir() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join(crate::spawn::WEBVIEW_DATA))
 }
 
 fn roblox_appdata() -> Option<PathBuf> {
@@ -338,6 +360,17 @@ fn delete_roblox_registry() -> usize {
             {
                 n += 1;
             }
+        }
+    }
+    // the class behind these went with the sweep above
+    for ext in PLACE_TYPES {
+        let path = format!("SOFTWARE\\Classes\\{ext}");
+        let ours = hkcu
+            .open_subkey(&path)
+            .and_then(|k| k.get_value::<String, _>(""))
+            .is_ok_and(|v| v == PLACE_CLASS);
+        if ours && hkcu.delete_subkey_all(&path).is_ok() {
+            n += 1;
         }
     }
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
@@ -606,7 +639,9 @@ pub fn install_webview2_runtime(tx: &Sender<WorkerMsg>) -> Result<Vec<String>, S
 
 /// Whether uninstall has anything to do, our own clients or the official ones.
 pub fn anything_installed() -> bool {
-    !installed_guids().is_empty() || roblox_appdata().is_some_and(|d| d.exists())
+    !installed_guids(Product::Player).is_empty()
+        || !installed_guids(Product::Studio).is_empty()
+        || roblox_appdata().is_some_and(|d| d.exists())
 }
 
 pub fn loader_dll_path(guid: &str) -> Option<PathBuf> {
@@ -636,92 +671,68 @@ pub fn ensure_loader_dll(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), Strin
     Ok(())
 }
 
-pub fn launch(guid: &str, extra_args: &str) -> Result<Child, String> {
-    launch_with(guid, &["--app"], extra_args)
+/// Starts an installed client and returns its process id.
+pub fn launch(product: Product, guid: &str, args: &[String]) -> Result<u32, String> {
+    let exe = clients_dir()
+        .ok_or("no app folder")?
+        .join(guid)
+        .join(product.exe());
+    crate::spawn::start(&exe, args)
 }
 
-pub fn launch_with_url(guid: &str, url: &str) -> Result<Child, String> {
-    launch_with(guid, &[url], "")
-}
+const PLACE_CLASS: &str = "Roblox.Place";
+const PLACE_TYPES: [&str; 2] = [".rbxl", ".rbxlx"];
 
-fn launch_with(guid: &str, base_args: &[&str], extra_args: &str) -> Result<Child, String> {
-    let exe = player_exe(guid).ok_or("player exe not found")?;
-    let mut cmd = Command::new(&exe);
-    if let Some(dir) = exe.parent() {
-        cmd.current_dir(dir);
-    }
-    for a in base_args {
-        cmd.arg(a);
-    }
-    for a in extra_args.split_whitespace() {
-        cmd.arg(a);
-    }
-    cmd.spawn().map_err(|e| e.to_string())
-}
-
-/// Registers roblox:// and roblox-player:// protocols to this exe,
-/// so the website play button launches through us.
+/// Points the website play button at us, and studio links and place files too
+/// once our own studio is there. Before that they belong to whoever has them.
 pub fn register_protocols() {
-    use winreg::enums::*;
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let cmd = format!("\"{}\" -player \"%1\"", exe.to_string_lossy());
-    let hkcu = winreg::RegKey::predef(HKEY_CURRENT_USER);
+    let exe = exe.to_string_lossy();
     for proto in ["roblox", "roblox-player"] {
-        let base = format!("SOFTWARE\\Classes\\{proto}");
-        let Ok((key, _)) = hkcu.create_subkey(&base) else {
-            continue;
-        };
-        let _ = key.set_value("", &format!("URL:{proto} Protocol"));
-        let _ = key.set_value("URL Protocol", &"");
-        if let Ok((cmdkey, _)) = hkcu.create_subkey(format!("{base}\\shell\\open\\command"))
-        {
-            let cur: String = cmdkey.get_value("").unwrap_or_default();
-            if cur != cmd {
-                let _ = cmdkey.set_value("", &cmd);
-            }
+        register_class(proto, &format!("URL:{proto} Protocol"), &exe, "-player");
+    }
+    if installed_guids(Product::Studio).is_empty() {
+        return;
+    }
+    for proto in ["roblox-studio", "roblox-studio-auth"] {
+        register_class(proto, &format!("URL:{proto} Protocol"), &exe, "-studio");
+    }
+    register_class(PLACE_CLASS, "Roblox Place", &exe, "-studio");
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    for ext in PLACE_TYPES {
+        if let Ok((key, _)) = hkcu.create_subkey(format!("SOFTWARE\\Classes\\{ext}")) {
+            set_if_new(&key, "", PLACE_CLASS);
         }
     }
 }
 
-/// Extracts a roblox-player: or roblox: launch url from our args, if any.
-pub fn protocol_url_from_args() -> Option<String> {
-    std::env::args().skip(1).find(|a| is_launch_url(a))
-}
-
-fn is_launch_url(arg: &str) -> bool {
-    arg.split_once(':').is_some_and(|(scheme, rest)| {
-        !rest.is_empty()
-            && (scheme.eq_ignore_ascii_case("roblox")
-                || scheme.eq_ignore_ascii_case("roblox-player"))
-    })
-}
-
-/// Quotes one argument the way windows programs parse their command line. The
-/// url comes from a web page, it must not be able to break out into more args.
-pub fn quote_arg(arg: &str) -> String {
-    let mut out = String::from("\"");
-    let mut slashes = 0;
-    for c in arg.chars() {
-        match c {
-            '\\' => slashes += 1,
-            '"' => {
-                // double the run of backslashes, then escape the quote itself
-                out.push_str(&"\\".repeat(slashes + 1));
-                slashes = 0;
-            }
-            _ => slashes = 0,
+fn register_class(name: &str, title: &str, exe: &str, flag: &str) {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let base = format!("SOFTWARE\\Classes\\{name}");
+    if let Ok((key, _)) = hkcu.create_subkey(&base) {
+        set_if_new(&key, "", title);
+        if title.starts_with("URL:") {
+            set_if_new(&key, "URL Protocol", "");
         }
-        out.push(c);
     }
-    out.push_str(&"\\".repeat(slashes));
-    out.push('"');
-    out
+    if let Ok((key, _)) = hkcu.create_subkey(format!("{base}\\DefaultIcon")) {
+        set_if_new(&key, "", &format!("{exe},0"));
+    }
+    if let Ok((key, _)) = hkcu.create_subkey(format!("{base}\\shell\\open\\command")) {
+        set_if_new(&key, "", &format!("\"{exe}\" {flag} \"%1\""));
+    }
 }
 
-pub fn open_folder() -> Result<(), String> {
-    let dir = match latest_installed() {
+fn set_if_new(key: &winreg::RegKey, name: &str, value: &str) {
+    if key.get_value::<String, _>(name).ok().as_deref() != Some(value) {
+        let _ = key.set_value(name, &value);
+    }
+}
+
+pub fn open_folder(product: Product) -> Result<(), String> {
+    let dir = match latest_installed(product) {
         Some(g) => clients_dir()
             .map(|d| d.join(g))
             .filter(|p| p.exists())
@@ -742,31 +753,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_launch_urls_only() {
-        assert!(is_launch_url("roblox-player:1+launchmode:play+gameinfo:abc"));
-        assert!(is_launch_url("roblox://placeId=1818"));
-        assert!(is_launch_url("Roblox-Player:1"));
-        assert!(!is_launch_url("roblox:"));
-        assert!(!is_launch_url("-player"));
-        assert!(!is_launch_url("https://www.roblox.com"));
-    }
-
-    #[test]
     fn uninstall_leaves_other_tools_alone() {
         assert!(is_official_name("Roblox Player"));
         assert!(is_official_name("Roblox Studio for someone"));
         assert!(is_official_name("roblox"));
         assert!(!is_official_name("Roblox Account Manager"));
         assert!(!is_official_name("my roblox notes"));
-    }
-
-    #[test]
-    fn quoting_cannot_be_escaped() {
-        assert_eq!(quote_arg("roblox:a b"), r#""roblox:a b""#);
-        assert_eq!(quote_arg(r#"a" -x"#), r#""a\" -x""#);
-        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
-        assert_eq!(quote_arg(r"a\"), r#""a\\""#);
-        assert_eq!(quote_arg(r"a\b"), r#""a\b""#);
     }
 
     #[test]
