@@ -341,7 +341,7 @@ fn draw_main(
         .constraints([Constraint::Percentage(24), Constraint::Percentage(76)])
         .split(area);
 
-    let items = ["play roblox", "roblox studio", "settings", "quit"];
+    let items = ["play roblox", "roblox studio", "graphics", "settings", "quit"];
     f.render_widget(panel("menu"), cols[0]);
     for (i, name) in items.iter().enumerate() {
         let on = (app.using_keyboard && i == app.menu_idx)
@@ -373,8 +373,8 @@ fn draw_main(
         }
     }
 
-    if app.show_settings() {
-        draw_settings(f, app, cols[1], hot);
+    if let Some(rows) = app.settings() {
+        draw_settings(f, app, rows, items[app.menu_idx], cols[1], hot);
         return;
     }
 
@@ -449,9 +449,13 @@ fn draw_main(
     f.render_widget(Paragraph::new(log_lines).style(lowered), text);
 }
 
-/// One thing on the settings page.
+/// One thing on the graphics or settings page.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Setting {
+    Msaa,
+    Grass,
+    Scaling,
+    AltEnter,
     Discord,
     Logs,
     Hints,
@@ -462,7 +466,13 @@ pub enum Setting {
 
 impl Setting {
     /// In the order they are on screen, `settings_idx` counts through these.
-    pub const ALL: [Self; 6] = [
+    pub const GRAPHICS: [Self; 4] = [
+        Self::Msaa,
+        Self::Grass,
+        Self::Scaling,
+        Self::AltEnter,
+    ];
+    pub const GENERAL: [Self; 6] = [
         Self::Discord,
         Self::Logs,
         Self::Hints,
@@ -473,18 +483,23 @@ impl Setting {
 
     pub fn enabled(self, app: &App) -> bool {
         match self {
-            Self::Discord | Self::Logs | Self::Hints => true,
             Self::Update => !app.checking,
             Self::Webview => !app.webview_ok && !app.busy,
             Self::Uninstall => app.can_uninstall && !app.busy,
+            _ => true,
         }
     }
 
+    /// Whether it is more than on and off, left and right go through those.
+    pub fn has_choices(self) -> bool {
+        self == Self::Msaa
+    }
+
     /// The next one up or down that can be pressed, or the same one again.
-    pub fn step(app: &App, from: usize, down: bool) -> usize {
-        let usable = |i: &usize| Self::ALL[*i].enabled(app);
+    pub fn step(app: &App, rows: &[Self], from: usize, down: bool) -> usize {
+        let usable = |i: &usize| rows[*i].enabled(app);
         let next = if down {
-            (from + 1..Self::ALL.len()).find(usable)
+            (from + 1..rows.len()).find(usable)
         } else {
             (0..from).rev().find(usable)
         };
@@ -493,6 +508,10 @@ impl Setting {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Msaa => "smooth edges",
+            Self::Grass => "hide grass",
+            Self::Scaling => "ignore windows scaling",
+            Self::AltEnter => "alt+enter",
             Self::Discord => "discord presence",
             Self::Logs => "save logs",
             Self::Hints => "key hints",
@@ -504,6 +523,10 @@ impl Setting {
 
     fn about(self, app: &App) -> String {
         match self {
+            Self::Msaa => "msaa, more looks better and costs fps".into(),
+            Self::Grass => "no moving grass on terrain".into(),
+            Self::Scaling => "only matters when windows is set above 100%".into(),
+            Self::AltEnter => "real fullscreen instead of a borderless window".into(),
             Self::Discord => "show the game you are playing on your profile".into(),
             Self::Logs => "write the log to the logs folder next to the app".into(),
             Self::Hints => "show the keys at the bottom while using the keyboard".into(),
@@ -531,7 +554,12 @@ impl Setting {
             }
         };
         let note = |text: &str, c| Span::styled(format!("{text}  "), Style::default().fg(c));
+        let g = &app.graphics;
         match self {
+            Self::Msaa => vec![button(g.msaa_name())],
+            Self::Grass => switch(g.hide_grass),
+            Self::Scaling => switch(g.ignore_scaling),
+            Self::AltEnter => switch(g.alt_enter),
             Self::Discord => switch(crate::discord::enabled()),
             Self::Logs => switch(app.logs_to_file),
             Self::Hints => switch(app.show_hints),
@@ -561,12 +589,14 @@ impl Setting {
 fn draw_settings(
     f: &mut Frame,
     app: &App,
+    rows: &[Setting],
+    title: &str,
     area: ratatui::layout::Rect,
     hot: &mut Vec<HotZone>,
 ) {
-    f.render_widget(panel("settings"), area);
+    f.render_widget(panel(title), area);
     let inner_w = area.width.saturating_sub(4);
-    for (i, setting) in Setting::ALL.iter().enumerate() {
+    for (i, setting) in rows.iter().enumerate() {
         // two lines each and half a line between them
         let halves = 3 + i as u16 * 5;
         let (y, place) = half_lines(area.y, halves);
@@ -618,6 +648,17 @@ fn draw_settings(
             }));
         }
     }
+    if rows == Setting::GRAPHICS {
+        let (y, place) = half_lines(area.y, 4 + rows.len() as u16 * 5);
+        let note = [
+            " counts from the next time roblox starts, studio is left alone.",
+            " roblox can stop listening to any of these with an update.",
+        ];
+        f.render_widget(
+            Paragraph::new(note.map(Line::from).to_vec()).style(place.fg(DIM)),
+            ratatui::layout::Rect::new(area.x + 2, y, inner_w, 2),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -658,14 +699,14 @@ mod frame_tests {
     fn the_keys_skip_settings_that_cannot_be_pressed() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = App::new(tx, rx);
-        let at = |s: Setting| Setting::ALL.iter().position(|x| *x == s).unwrap();
+        let at = |s: Setting| Setting::GENERAL.iter().position(|x| *x == s).unwrap();
         app.busy = false;
         app.webview_ok = true;
         app.can_uninstall = true;
-        assert_eq!(Setting::step(&app, at(Setting::Update), true), at(Setting::Uninstall));
-        assert_eq!(Setting::step(&app, at(Setting::Uninstall), false), at(Setting::Update));
+        assert_eq!(Setting::step(&app, &Setting::GENERAL, at(Setting::Update), true), at(Setting::Uninstall));
+        assert_eq!(Setting::step(&app, &Setting::GENERAL, at(Setting::Uninstall), false), at(Setting::Update));
         app.can_uninstall = false;
-        assert_eq!(Setting::step(&app, at(Setting::Update), true), at(Setting::Update));
-        assert_eq!(Setting::step(&app, 0, false), 0);
+        assert_eq!(Setting::step(&app, &Setting::GENERAL, at(Setting::Update), true), at(Setting::Update));
+        assert_eq!(Setting::step(&app, &Setting::GENERAL, 0, false), 0);
     }
 }

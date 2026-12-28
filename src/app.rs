@@ -1,8 +1,15 @@
 use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 
+use crate::flags::Graphics;
 use crate::product::{Product, Request};
 use crate::roblox;
+use crate::ui::Setting;
+
+/// Where the pages are in the menu, the two products come first.
+pub const MENU_GRAPHICS: usize = 2;
+pub const MENU_SETTINGS: usize = 3;
+pub const MENU_QUIT: usize = 4;
 
 /// What is installed and what roblox currently ships.
 #[derive(Default, Clone)]
@@ -49,6 +56,8 @@ struct SavedSettings {
     show_hints: bool,
     #[serde(default = "default_true")]
     discord: bool,
+    #[serde(default)]
+    graphics: Graphics,
 }
 
 impl Default for SavedSettings {
@@ -57,6 +66,7 @@ impl Default for SavedSettings {
             logs_to_file: false,
             show_hints: true,
             discord: true,
+            graphics: Graphics::default(),
         }
     }
 }
@@ -87,6 +97,7 @@ fn save_settings(app: &App) {
         logs_to_file: app.logs_to_file,
         show_hints: app.show_hints,
         discord: crate::discord::enabled(),
+        graphics: app.graphics,
     };
     write_saved(&s);
 }
@@ -116,6 +127,7 @@ pub struct App {
     pub settings_idx: usize,
     pub logs_to_file: bool,
     pub show_hints: bool,
+    pub graphics: Graphics,
     /// From pressing play until the roblox window is up, shows the splash.
     pub launching: bool,
     pub joining: Option<String>,
@@ -167,6 +179,7 @@ impl App {
             settings_idx: 0,
             logs_to_file: saved.logs_to_file,
             show_hints: saved.show_hints,
+            graphics: saved.graphics,
             launching: false,
             joining: None,
             game: None,
@@ -199,8 +212,21 @@ impl App {
         }
     }
 
-    pub fn show_settings(&self) -> bool {
-        self.menu_idx == 2
+    /// The rows of the open page, `None` for the ones about a product.
+    pub fn settings(&self) -> Option<&'static [Setting]> {
+        match self.menu_idx {
+            MENU_GRAPHICS => Some(&Setting::GRAPHICS),
+            MENU_SETTINGS => Some(&Setting::GENERAL),
+            _ => None,
+        }
+    }
+
+    /// Switches the page. Each starts at its top, they are not equally long.
+    pub fn open_page(&mut self, idx: usize) {
+        if self.menu_idx != idx {
+            self.settings_idx = 0;
+        }
+        self.menu_idx = idx;
     }
 
     /// The product the open page is about.
@@ -228,8 +254,9 @@ impl App {
         self.webview_ok = matches!(roblox::webview2_state(), roblox::Webview2State::Ok(_));
     }
 
-    pub fn press_setting(&mut self, setting: crate::ui::Setting) {
-        use crate::ui::Setting;
+    /// `back` goes the other way through the ones with more than two choices.
+    pub fn press_setting(&mut self, setting: Setting, back: bool) {
+        let g = &mut self.graphics;
         match setting {
             Setting::Discord => crate::discord::set_enabled(!crate::discord::enabled()),
             Setting::Logs => {
@@ -238,6 +265,10 @@ impl App {
                     self.push_log("file logging on. check the logs folder next to the app.");
                 }
             }
+            Setting::Msaa => g.turn_msaa(back),
+            Setting::Grass => g.hide_grass = !g.hide_grass,
+            Setting::Scaling => g.ignore_scaling = !g.ignore_scaling,
+            Setting::AltEnter => g.alt_enter = !g.alt_enter,
             Setting::Hints => self.show_hints = !self.show_hints,
             Setting::Update => return self.check_update(),
             Setting::Webview => return self.repair_webview2(),
@@ -531,6 +562,7 @@ impl App {
             });
         }
         let args = request.launch_args();
+        let graphics = self.graphics;
         thread::spawn(move || {
             let _ = tx.send(WorkerMsg::Log("checking for updates...".to_string()));
             let latest = match roblox::fetch_latest_guid(product) {
@@ -566,6 +598,12 @@ impl App {
                     "webview2 loader failed: {e}"
                 ))));
                 return;
+            }
+            // studio takes other flags and has its own editor for them
+            if product == Product::Player {
+                if let Err(e) = roblox::apply_graphics(&latest, &graphics) {
+                    let _ = tx.send(WorkerMsg::Log(format!("graphics settings failed: {e}")));
+                }
             }
             // a login only gets passed on to the studio that is already open, the
             // process that does it is gone again before there is a window

@@ -16,6 +16,7 @@ there is no console and no terminal window behind it.
 - A small launch screen with the game name and progress until roblox is up
 - Shows the game you are playing on discord, on by default
 - A tray icon while you play: game page, discord switch, close roblox, quit
+- A few graphics settings: msaa, grass, scaling, alt+enter
 - Finds and repairs a broken webview2 runtime
 - Updates itself, every setup is checked against its sha256 before it runs
 - Uninstalls roblox completely, official client and studio included
@@ -79,6 +80,14 @@ website and `.rbxl` and `.rbxlx` files, until then those stay with whatever
 opened them before. The first download is around 600 MB.
 
 Roblox and studio run as the normal user, only Cheesestrap itself is elevated.
+
+## Graphics
+
+The graphics page writes `ClientSettings/ClientAppSettings.json` into the client
+right before it starts. Roblox only accepts the flags on its
+[allowlist](https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569)
+and can drop any of them, so the page has the useful ones and no editor. Other
+flags in that file are left alone.
 
 ## Discord and the tray icon
 

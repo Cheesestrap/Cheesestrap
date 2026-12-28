@@ -2,6 +2,7 @@
 
 mod app;
 mod discord;
+mod flags;
 mod game;
 mod roblox;
 mod net;
@@ -18,7 +19,7 @@ use std::sync::mpsc;
 use crossterm::event::KeyCode;
 use ratatui::{backend::TestBackend, Terminal};
 
-use app::{App, Focus};
+use app::{App, Focus, MENU_QUIT, MENU_SETTINGS};
 use product::Request;
 use ui::{HotAction, HotZone, Setting};
 
@@ -125,7 +126,7 @@ impl CheeseApp {
                 return;
             }
             KeyCode::Char('s') => {
-                self.app.menu_idx = 2;
+                self.app.open_page(MENU_SETTINGS);
                 self.app.focus = Focus::Content;
                 return;
             }
@@ -136,25 +137,31 @@ impl CheeseApp {
             let app = &mut self.app;
             match app.focus {
                 Focus::Menu => match code {
-                    KeyCode::Up => app.menu_idx = app.menu_idx.saturating_sub(1),
-                    KeyCode::Down => app.menu_idx = (app.menu_idx + 1).min(3),
+                    KeyCode::Up => app.open_page(app.menu_idx.saturating_sub(1)),
+                    KeyCode::Down => app.open_page((app.menu_idx + 1).min(MENU_QUIT)),
                     KeyCode::Enter => match app.menu_idx {
-                        0..=2 => app.focus = Focus::Content,
-                        _ => app.ctx_close_requested = true,
+                        MENU_QUIT => app.ctx_close_requested = true,
+                        _ => app.focus = Focus::Content,
                     },
                     _ => {}
                 },
                 Focus::Content => {
-                    if app.show_settings() {
+                    if let Some(rows) = app.settings() {
                         match code {
                             KeyCode::Up | KeyCode::Down => {
                                 let down = matches!(code, KeyCode::Down);
-                                app.settings_idx = Setting::step(app, app.settings_idx, down);
+                                app.settings_idx = Setting::step(app, rows, app.settings_idx, down);
                             }
                             KeyCode::Enter | KeyCode::Char(' ') => {
-                                let setting = Setting::ALL[app.settings_idx];
+                                let setting = rows[app.settings_idx];
                                 if setting.enabled(app) {
-                                    app.press_setting(setting);
+                                    app.press_setting(setting, false);
+                                }
+                            }
+                            KeyCode::Left | KeyCode::Right => {
+                                let setting = rows[app.settings_idx];
+                                if setting.has_choices() {
+                                    app.press_setting(setting, matches!(code, KeyCode::Left));
                                 }
                             }
                             _ => {}
@@ -182,8 +189,7 @@ impl CheeseApp {
         });
         match zone.map(|z| z.action) {
             Some(HotAction::Menu(i)) => {
-                let i = i.min(3);
-                self.app.menu_idx = i;
+                self.app.open_page(i);
                 self.app.focus = Focus::Menu;
                 self.handle_key(KeyCode::Enter);
             }

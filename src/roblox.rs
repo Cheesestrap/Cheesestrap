@@ -730,6 +730,11 @@ pub fn ensure_loader_dll(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), Strin
     Ok(())
 }
 
+/// Puts the graphics settings into a client, it reads them when it starts.
+pub fn apply_graphics(guid: &str, graphics: &crate::flags::Graphics) -> Result<(), String> {
+    graphics.apply(&clients_dir().ok_or("no app folder")?.join(guid))
+}
+
 /// Starts an installed client and returns its process id.
 pub fn launch(product: Product, guid: &str, args: &[String]) -> Result<u32, String> {
     let exe = clients_dir()
