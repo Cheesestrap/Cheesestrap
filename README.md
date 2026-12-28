@@ -1,6 +1,6 @@
 ### Cheesestrap <img align="right" width="128" src="assets/branding/macncheese-256.png" alt="Cheesestrap logo" />
 
-[![build](https://github.com/nenquen/cheesestrap/actions/workflows/build.yml/badge.svg)](https://github.com/nenquen/cheesestrap/actions/workflows/build.yml) [![license](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
+[![build](https://github.com/nenquen/Cheesestrap/actions/workflows/build.yml/badge.svg)](https://github.com/nenquen/Cheesestrap/actions/workflows/build.yml) [![license](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
 A small roblox client bootstrapper written in rust. No official installer, the client is
 downloaded into our own `clients/` folder and updated before every launch.
@@ -22,7 +22,7 @@ there is no console and no terminal window behind it.
 
 ## Install
 
-Grab the setup from the [latest release](https://github.com/nenquen/cheesestrap/releases/latest)
+Grab the setup from the [latest release](https://github.com/nenquen/Cheesestrap/releases/latest)
 and run it. Start Cheesestrap once after that, it registers itself for the
 website play button.
 
@@ -119,5 +119,5 @@ Built with help from [Claude](https://claude.com/claude-code).
 
 ## Contributors
 
-<img src="https://contrib.rocks/image?repo=nenquen/cheesestrap" alt="Contributors" />
+<img src="https://contrib.rocks/image?repo=nenquen/Cheesestrap" alt="Contributors" />
 

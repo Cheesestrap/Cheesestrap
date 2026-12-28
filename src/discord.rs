@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 pub const APP_ID: &str = "1587049949118603326";
 
 const LOGO: &str =
-    "https://raw.githubusercontent.com/nenquen/cheesestrap/main/assets/branding/macncheese-256.png";
+    "https://raw.githubusercontent.com/nenquen/Cheesestrap/main/assets/branding/macncheese-256.png";
 
 const OP_HANDSHAKE: u32 = 0;
 const OP_FRAME: u32 = 1;

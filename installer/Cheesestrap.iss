@@ -30,7 +30,7 @@ WizardImageFile=wizard.bmp
 WizardSmallImageFile=wizard-small.bmp
 UninstallDisplayName=Cheesestrap
 UninstallDisplayIcon={app}\{#MyAppExe}
-AppPublisherURL=https://github.com/nenquen/cheesestrap
+AppPublisherURL=https://github.com/nenquen/Cheesestrap
 SetupIconFile=..\assets\icon.ico
 DisableProgramGroupPage=yes
 

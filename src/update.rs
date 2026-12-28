@@ -11,10 +11,10 @@ use crate::app::WorkerMsg;
 /// What the release workflow publishes next to the setup. A plain file download
 /// has no hourly quota, unlike the api, so it can be asked on every start.
 const VERSION_TXT: &str =
-    "https://github.com/nenquen/cheesestrap/releases/download/release/version.txt";
+    "https://github.com/nenquen/Cheesestrap/releases/download/release/version.txt";
 /// The setup, under the same name in every release.
 const SETUP: &str = "Cheesestrap-Setup.exe";
-const DOWNLOADS: &str = "https://github.com/nenquen/cheesestrap/releases/download/release";
+const DOWNLOADS: &str = "https://github.com/nenquen/Cheesestrap/releases/download/release";
 
 /// The running version, straight out of Cargo.toml.
 pub fn current() -> &'static str {
