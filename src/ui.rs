@@ -87,7 +87,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hot: &mut Vec<HotZone>) {
 
     // while the update box is up it owns the whole window. drawing the panels
     // underneath would peek out around it and look like a half open dialog.
-    if app.updating || app.update.is_some() {
+    if app.update_screen() {
         draw_notice(f, app, area, hot);
         return;
     }
@@ -102,7 +102,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hot: &mut Vec<HotZone>) {
 
         f.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
-                format!("  v{} tab: panel   up/down: move   enter: go   esc: back", crate::update::pretty(crate::update::current())),
+                "  tab: panel   up/down: move   enter: go   esc: back   s: settings   q: quit",
                 Style::default().fg(DIM),
             )])),
             rows[1],
@@ -114,7 +114,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hot: &mut Vec<HotZone>) {
 
 /// The update screen. While it is up nothing else is drawn, so it gets the
 /// whole window. It also doubles as the progress display once update is
-/// pressed. Button row is update / later, update is the default.
+/// pressed.
 fn draw_notice(
     f: &mut Frame,
     app: &mut App,
@@ -346,6 +346,7 @@ fn draw_settings(
     area: ratatui::layout::Rect,
     hot: &mut Vec<HotZone>,
 ) {
+    let confirming = app.uninstall_confirming();
     let rows = [
         (
             "save logs to file",
@@ -358,11 +359,25 @@ fn draw_settings(
             true,
         ),
         (
+            "discord presence",
+            if crate::discord::enabled() { "[x]" } else { "[ ]" },
+            true,
+        ),
+        (
+            "check for updates",
+            if app.checking { "checking..." } else { app.check_note },
+            !app.checking,
+        ),
+        (
             "repair webview2",
             if app.webview_ok { "" } else { "needed" },
             !app.webview_ok,
         ),
-        ("uninstall roblox", "", app.can_uninstall),
+        (
+            "uninstall roblox",
+            if confirming { "press again to confirm" } else { "" },
+            app.can_uninstall && !app.busy,
+        ),
     ];
     let label_w = rows.iter().map(|(l, _, _)| l.len()).max().unwrap_or(0);
     let items: Vec<ListItem> = rows
@@ -398,12 +413,21 @@ fn draw_settings(
             action: HotAction::Setting(i),
         });
     }
-    if let Some((2, i)) = app.hover {
+    let described = match app.hover {
+        Some((2, i)) => Some(i),
+        _ if app.using_keyboard && app.focus == crate::app::Focus::Content => {
+            Some(app.settings_idx)
+        }
+        _ => None,
+    };
+    if let Some(i) = described {
         let desc = match i {
             0 => "write every log line to a file.",
             1 => "show the key hints at the bottom.",
-            2 => "download and install the webview2 runtime roblox needs.",
-            _ => "delete everything roblox from this pc.",
+            2 => "show the game you are playing on discord.",
+            3 => "ask github for a newer cheesestrap.",
+            4 => "download and install the webview2 runtime roblox needs.",
+            _ => "closes and deletes roblox and roblox studio, with their settings.",
         };
         let dy = area.y + 1 + rows.len() as u16 + 1;
         if dy < area.y + area.height {

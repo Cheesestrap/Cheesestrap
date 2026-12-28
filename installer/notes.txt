@@ -1,16 +1,25 @@
 cheesestrap, a small roblox client bootstrapper.
 
 no official installer, the client is downloaded into our own clients/ folder
-and updated before every launch. the interface is a ratatui tui painted inside
-our own window, so there is no console behind it.
+and updated before every launch.
 
 this build:
 
-- versions are the build time, nothing to bump by hand
-- the app updates itself from the github release, it offers the update and
-  installs the setup for you
-- webview2 is detected and repaired instead of the broken delete button that
-  used to leave a stale registration behind
-- data lives next to the exe: clients/, logs/, settings.json
+- the play button on the roblox website opens the game again, before this it
+  only opened cheesestrap
+- a launch screen with the game name and progress until roblox is up, and
+  install or update now goes straight on into the game
+- discord rich presence for the game you are playing, can be turned off
+- a tray icon while roblox runs, with the game page, the discord switch, close
+  roblox and quit
+- updates are found on every start through version.txt, no more half hour wait,
+  and the setup is checked against its sha256 before it runs
+- check for updates by hand from the settings
+- a working webview2 is no longer reported as broken
+- a download that was cut short is redone instead of launching half a client
+- uninstall roblox asks first, keeps going when a file is stuck, and leaves
+  other tools with roblox in their name alone
+- the cheesestrap uninstaller closes running apps and leaves nothing behind
+- cleaner title bar with the real windows buttons
 
-built with opencode, https://opencode.ai
+built with claude, https://claude.com/claude-code

@@ -5,7 +5,7 @@
 
 ; The version is the minute the build started, stamped by
 ; installer\stamp-version.ps1 and passed in as /DMyAppVersion=<v>.
-; Format is 1.0.YYYYMMDD.HHMM in UTC, which sorts numerically.
+; Format is YYYY-MM-DD-HHMM in UTC, which sorts numerically.
 #ifndef MyAppVersion
   #error no version given, run installer\build-release.ps1 instead of calling iscc by hand
 #endif
@@ -30,6 +30,8 @@ RestartApplications=no
 WizardImageFile=wizard.bmp
 WizardSmallImageFile=wizard-small.bmp
 UninstallDisplayName=cheesestrap
+UninstallDisplayIcon={app}\{#MyAppExe}
+AppPublisherURL=https://github.com/nenquen/cheesestrap
 SetupIconFile=..\assets\icon.ico
 DisableProgramGroupPage=yes
 
@@ -44,6 +46,8 @@ Name: "{autodesktop}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"; Tasks: desktop
 Type: filesandordirs; Name: "{app}\clients"
 Type: filesandordirs; Name: "{app}\logs"
 Type: files; Name: "{app}\settings.json"
+Type: files; Name: "{%TEMP}\cheesestrap-*"
+Type: dirifempty; Name: "{app}"
 
 [Tasks]
 Name: desktopicon; Description: "Create a &desktop icon"; Flags: unchecked
@@ -66,8 +70,44 @@ begin
     Result := Pos(Lowercase(ExpandConstant('{app}')), Lowercase(Cmd)) = 2;
 end;
 
+procedure KillProcess(const Exe: String);
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ' + Exe, '',
+    SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+{ After a game was started cheesestrap stays around without a window for the
+  discord presence. Nothing would close that one, and its exe would be locked. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillProcess('{#MyAppExe}');
+  Sleep(500);
+  Result := '';
+end;
+
+{ The clients live in our folder, so a running game would keep half of it on
+  disk. Ask before closing one, a silent uninstall just goes ahead. }
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  if FindWindowByWindowName('Roblox') <> 0 then
+    Result := SuppressibleMsgBox(
+      'Roblox is running and has to be closed first. Close it and continue?',
+      mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    KillProcess('{#MyAppExe}');
+    KillProcess('RobloxPlayerBeta.exe');
+    KillProcess('RobloxCrashHandler.exe');
+    { a killed process lets go of its files a moment later }
+    Sleep(1000);
+  end;
   if CurUninstallStep = usPostUninstall then
   begin
     if ProtoPointsToUs('roblox') then

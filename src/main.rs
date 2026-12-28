@@ -1,8 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod discord;
+mod game;
 mod roblox;
 mod net;
+mod splash;
+mod tray;
 mod theme;
 mod ui;
 mod update;
@@ -19,7 +23,36 @@ const COLS: u16 = 100;
 const ROWS: u16 = 30;
 const TITLE_H: f32 = 32.0;
 
+/// Font family name for the window button glyphs.
+const CAPTION: &str = "caption";
+
+#[derive(Clone, Copy)]
+struct CaptionFont {
+    win11: bool,
+}
+
+/// Loads the icon font windows draws its own window buttons with. It is not
+/// ours to ship, so it comes from the system, 11 and 10 have different ones.
+fn load_caption_font(ctx: &egui::Context) -> Option<CaptionFont> {
+    let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
+    let (bytes, win11) = [("SegoeIcons.ttf", true), ("segmdl2.ttf", false)]
+        .iter()
+        .find_map(|(f, win11)| Some((std::fs::read(dir.join(f)).ok()?, *win11)))?;
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        CAPTION.to_string(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(CAPTION.into()),
+        vec![CAPTION.to_string()],
+    );
+    ctx.set_fonts(fonts);
+    Some(CaptionFont { win11 })
+}
+
 struct CheeseApp {
+    caption_font: Option<CaptionFont>,
     app: App,
     term: Terminal<TestBackend>,
     hot: Vec<HotZone>,
@@ -27,15 +60,17 @@ struct CheeseApp {
 }
 
 impl CheeseApp {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(tx, rx);
         app.protocol_url = roblox::protocol_url_from_args();
+        app.launching = app.protocol_url.is_some();
         app.refresh_versions();
         app.check_update();
         let backend = TestBackend::new(COLS, ROWS);
         let term = Terminal::new(backend).expect("test backend");
         Self {
+            caption_font: load_caption_font(ctx),
             app,
             term,
             hot: Vec::new(),
@@ -56,8 +91,8 @@ impl CheeseApp {
     fn handle_key(&mut self, code: KeyCode) {
         // an update is not optional, so the screen swallows everything and
         // only accepts the one button
-        if !self.app.updating && self.app.update.is_some() {
-            if matches!(code, KeyCode::Enter | KeyCode::Char(' ')) {
+        if self.app.update_screen() {
+            if !self.app.updating && matches!(code, KeyCode::Enter | KeyCode::Char(' ')) {
                 self.app.using_keyboard = true;
                 self.app.apply_update();
             }
@@ -111,7 +146,7 @@ impl CheeseApp {
                             KeyCode::Up => {
                                 app.settings_idx = app.settings_idx.saturating_sub(1)
                             }
-                            KeyCode::Down => app.settings_idx = (app.settings_idx + 1).min(3),
+                            KeyCode::Down => app.settings_idx = (app.settings_idx + 1).min(5),
                             KeyCode::Enter | KeyCode::Char(' ') => match app.settings_idx {
                                 0 => {
                                     app.logs_to_file = !app.logs_to_file;
@@ -126,8 +161,13 @@ impl CheeseApp {
                                     app.show_hints = !app.show_hints;
                                     app.save();
                                 }
-                                2 if !app.webview_ok => app.repair_webview2(),
-                                3 if app.can_uninstall => app.uninstall_roblox(),
+                                2 => {
+                                    discord::set_enabled(!discord::enabled());
+                                    app.save();
+                                }
+                                3 => app.check_update(),
+                                4 if !app.webview_ok => app.repair_webview2(),
+                                5 if app.can_uninstall => app.uninstall_roblox(),
                                 _ => {}
                             },
                             _ => {}
@@ -167,20 +207,9 @@ impl CheeseApp {
                 self.activate_action();
             }
             Some(HotAction::Setting(i)) => {
-                let i = i.min(3);
                 self.app.settings_idx = i;
                 self.app.focus = Focus::Content;
-                if i == 2 {
-                    if !self.app.webview_ok {
-                        self.app.repair_webview2();
-                    }
-                } else if i == 3 {
-                    if self.app.can_uninstall {
-                        self.app.uninstall_roblox();
-                    }
-                } else {
-                    self.handle_key(KeyCode::Enter);
-                }
+                self.handle_key(KeyCode::Enter);
             }
             Some(HotAction::Notice(_)) => {
                 self.app.apply_update();
@@ -194,7 +223,9 @@ fn rat_to_egui(c: ratatui::style::Color) -> egui::Color32 {
     theme::to_egui(c)
 }
 
-/// Relaunches the app elevated if it is not already.
+/// Relaunches the app elevated if it is not already, handing over the launch
+/// url. Without it a website launch would come back up as a plain start and the
+/// game would never open.
 /// Returns immediately when already admin or on any failure.
 #[cfg(windows)]
 fn ensure_admin() {
@@ -225,17 +256,152 @@ fn ensure_admin() {
                 let exe_w: Vec<u16> =
                     exe.to_string_lossy().encode_utf16().chain([0]).collect();
                 let op: Vec<u16> = "runas\0".encode_utf16().collect();
+                let params = roblox::protocol_url_from_args()
+                    .map(|u| format!("-player {}", roblox::quote_arg(&u)))
+                    .unwrap_or_default();
+                let params_w: Vec<u16> = params.encode_utf16().chain([0]).collect();
                 let r = ShellExecuteW(
                     std::ptr::null_mut(),
                     op.as_ptr(),
                     exe_w.as_ptr(),
-                    std::ptr::null(),
+                    params_w.as_ptr(),
                     std::ptr::null(),
                     1,
                 );
                 if r as usize > 32 {
                     std::process::exit(0);
                 }
+            }
+        }
+    }
+}
+
+impl CheeseApp {
+    /// Resizes around the window centre, so going from the splash to the full
+    /// window does not make it jump.
+    fn fit_window(&self, ctx: &egui::Context, want: egui::Vec2, have: egui::Vec2) {
+        if (want.x - have.x).abs() <= 2.0 && (want.y - have.y).abs() <= 2.0 {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+        if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                outer.center() - want / 2.0,
+            ));
+        }
+    }
+
+    fn load_logo(&mut self, ctx: &egui::Context) {
+        if self.logo.is_none() {
+            self.logo = load_icon().map(|i| {
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [i.width as usize, i.height as usize],
+                    &i.rgba,
+                );
+                ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
+            });
+        }
+    }
+
+    /// Our own title bar, the window has no decorations. Logo and
+    /// name on the left, the buttons look and behave like the windows ones.
+    fn title_bar(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, avail: egui::Rect) {
+        const BUTTON_W: f32 = 46.0;
+        const LOGO: f32 = 20.0;
+        let color = theme::to_egui;
+        let bar = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), TITLE_H));
+        let mid = bar.center().y;
+        painter.rect_filled(bar, egui::CornerRadius::ZERO, color(theme::BG));
+
+        let mut handle = bar;
+        handle.max.x -= BUTTON_W * 2.0;
+        if ui
+            .allocate_rect(handle, egui::Sense::click_and_drag())
+            .drag_started()
+        {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+
+        self.load_logo(ui.ctx());
+        if let Some(tex) = &self.logo {
+            painter.image(
+                tex.id(),
+                egui::Rect::from_center_size(
+                    egui::pos2(bar.min.x + 10.0 + LOGO / 2.0, mid),
+                    egui::vec2(LOGO, LOGO),
+                ),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+
+        // the name, letter by letter so a shine can sweep across it
+        let font = egui::FontId::monospace(15.0);
+        let base = egui::Rgba::from(egui::Color32::from_rgb(214, 164, 38));
+        let shine = egui::Rgba::from(egui::Color32::from_rgb(255, 232, 150));
+        let mut x = bar.min.x + 10.0 + LOGO + 9.0;
+        // starts left of the name and rests a while after passing it
+        let sweep = x - 40.0 + (ui.input(|i| i.time) as f32 * 130.0) % 420.0;
+        for ch in "cheesestrap".chars() {
+            let k = (1.0 - ((x - sweep) / 36.0).abs()).clamp(0.0, 1.0);
+            let r = painter.text(
+                egui::pos2(x, mid),
+                egui::Align2::LEFT_CENTER,
+                ch,
+                font.clone(),
+                (base * (1.0 - k * k) + shine * (k * k)).into(),
+            );
+            x = r.max.x;
+        }
+
+        let win11 = self.caption_font.is_some_and(|f| f.win11);
+        // the exact red each windows version uses
+        let red = if win11 {
+            egui::Color32::from_rgb(196, 43, 28)
+        } else {
+            egui::Color32::from_rgb(232, 17, 35)
+        };
+        for (slot, glyph, cmd) in [
+            (1.0, "\u{E8BB}", egui::ViewportCommand::Close),
+            (2.0, "\u{E921}", egui::ViewportCommand::Minimized(true)),
+        ] {
+            let r = egui::Rect::from_min_size(
+                egui::pos2(bar.max.x - BUTTON_W * slot, bar.min.y),
+                egui::vec2(BUTTON_W, TITLE_H),
+            );
+            let resp = ui.allocate_rect(r, egui::Sense::click());
+            let is_close = slot == 1.0;
+            let down = resp.is_pointer_button_down_on();
+            if resp.hovered() || down {
+                let fill = match (is_close, down) {
+                    (true, false) => red,
+                    (true, true) => red.gamma_multiply(0.9),
+                    (false, false) => egui::Color32::from_white_alpha(20),
+                    (false, true) => egui::Color32::from_white_alpha(12),
+                };
+                painter.rect_filled(r, egui::CornerRadius::ZERO, fill);
+            }
+            let c = r.center();
+            if self.caption_font.is_some() {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    egui::FontId::new(10.0, egui::FontFamily::Name(CAPTION.into())),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                let line = egui::Stroke::new(1.0, egui::Color32::WHITE);
+                let s = 5.0;
+                if is_close {
+                    painter.line_segment([c - egui::vec2(s, s), c + egui::vec2(s, s)], line);
+                    painter.line_segment([c - egui::vec2(s, -s), c + egui::vec2(s, -s)], line);
+                } else {
+                    painter.line_segment([c - egui::vec2(s, 0.0), c + egui::vec2(s, 0.0)], line);
+                }
+            }
+            if resp.clicked() {
+                ui.ctx().send_viewport_cmd(cmd);
             }
         }
     }
@@ -291,8 +457,10 @@ impl eframe::App for CheeseApp {
                 }
             }
         });
-        for c in codes {
-            self.handle_key(c);
+        if !self.app.launching {
+            for c in codes {
+                self.handle_key(c);
+            }
         }
         if self.app.ctx_close_requested {
             ui.ctx()
@@ -301,18 +469,26 @@ impl eframe::App for CheeseApp {
         }
 
         self.app.drain();
-        if !self.app.busy && self.app.latest.is_some() {
+        self.app.check_update_if_due();
+        // not gated on a known latest version: if that lookup failed the launch
+        // retries it and reports the error instead of silently waiting forever
+        if !self.app.busy {
             if let Some(url) = self.app.protocol_url.take() {
                 self.app.push_log("website launch detected.".to_string());
                 self.app.play_with_url(url);
             }
         }
+        self.app.follow_launch();
         if let Some(t) = self.app.close_at {
             if std::time::Instant::now() >= t {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
+        }
+        if self.app.launching {
+            self.draw_splash(ui);
+            return;
         }
         self.term
             .draw(|f| ui::draw(f, &mut self.app, &mut self.hot))
@@ -341,156 +517,14 @@ impl eframe::App for CheeseApp {
             (COLS as f32 * cell_w).ceil() + 1.0,
             TITLE_H + (ROWS as f32 * cell_h).ceil() + 1.0,
         );
-        let have = avail.size();
-        if (want.x - have.x).abs() > 2.0 || (want.y - have.y).abs() > 2.0 {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
-        }
+        self.fit_window(ui.ctx(), want, avail.size());
 
         let painter = ui.painter().clone();
         // Panel-colored backdrop so gaps never look like dark bands.
         let bg = egui::Color32::from_rgb(42, 28, 14);
         painter.rect_filled(avail, egui::CornerRadius::ZERO, bg);
 
-        // Custom title bar (must be after the backdrop fill).
-        let bar = egui::Rect::from_min_size(
-            avail.min,
-            egui::vec2(avail.width(), TITLE_H),
-        );
-        painter.rect_filled(
-            bar,
-            egui::CornerRadius::ZERO,
-            egui::Color32::from_rgb(42, 28, 14),
-        );
-        let drag = ui.allocate_response(
-            egui::vec2((avail.width() - 100.0).max(50.0), TITLE_H),
-            egui::Sense::click_and_drag(),
-        );
-        if drag.drag_started() {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        // Animated title: darkened yellow base with a shine sweep.
-        let title_font = egui::FontId::monospace(14.0);
-        let adv = ui.fonts_mut(|f| {
-            f.layout_no_wrap(
-                "M".to_string(),
-                title_font.clone(),
-                egui::Color32::WHITE,
-            )
-            .size()
-            .x
-        });
-        let title = "cheesestrap";
-        let t = ui.input(|i| i.time) as f32;
-        let base = egui::Color32::from_rgb(176, 134, 20);
-        let shine = egui::Color32::from_rgb(255, 216, 100);
-        let total = title.chars().count() as f32 * adv;
-        let sweep = (t * 130.0) % (total + 90.0) - 45.0;
-        let ty = avail.min.y + (TITLE_H - 17.0) / 2.0;
-        for (i, ch) in title.chars().enumerate() {
-            let cx = avail.min.x + 32.0 + i as f32 * adv;
-            let d = ((cx - (avail.min.x + 32.0 + sweep)) / 36.0).abs();
-            let k = (1.0 - d).clamp(0.0, 1.0);
-            let k = k * k;
-            let col = egui::Color32::from_rgb(
-                (base.r() as f32 + (shine.r() as f32 - base.r() as f32) * k) as u8,
-                (base.g() as f32 + (shine.g() as f32 - base.g() as f32) * k) as u8,
-                (base.b() as f32 + (shine.b() as f32 - base.b() as f32) * k) as u8,
-            );
-            painter.text(
-                egui::pos2(cx, ty),
-                egui::Align2::LEFT_TOP,
-                ch.to_string(),
-                title_font.clone(),
-                col,
-            );
-        }
-        if self.logo.is_none() {
-            if let Ok(img) = image::load_from_memory(include_bytes!(
-                "../assets/branding/macncheese-256.png"
-            )) {
-                let rgba = img.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                let ci = egui::ColorImage::from_rgba_unmultiplied(
-                    [w as usize, h as usize],
-                    &rgba.into_raw(),
-                );
-                self.logo = Some(ui.ctx().load_texture(
-                    "logo",
-                    ci,
-                    egui::TextureOptions::LINEAR,
-                ));
-            }
-        }
-        if let Some(tex) = &self.logo {
-            painter.image(
-                tex.id(),
-                egui::Rect::from_min_size(
-                    egui::pos2(avail.min.x + 7.0, avail.min.y + (TITLE_H - 18.0) / 2.0),
-                    egui::vec2(18.0, 18.0),
-                ),
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-        let mut bx = avail.max.x;
-        for (kind, cmd) in [
-            (0u8, egui::ViewportCommand::Close),
-            (1u8, egui::ViewportCommand::Minimized(true)),
-        ] {
-            bx -= 46.0;
-            let r = egui::Rect::from_min_size(
-                egui::pos2(bx, avail.min.y),
-                egui::vec2(46.0, TITLE_H),
-            );
-            let resp = ui.allocate_rect(r, egui::Sense::click());
-            let hovered = resp.hovered();
-            if kind == 0 && hovered {
-                painter.rect_filled(
-                    r,
-                    egui::CornerRadius::ZERO,
-                    egui::Color32::from_rgb(232, 17, 35),
-                );
-            } else if hovered {
-                painter.rect_filled(
-                    r,
-                    egui::CornerRadius::ZERO,
-                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-                );
-            }
-            let c = r.center();
-            let ink = egui::Color32::from_rgb(255, 243, 214);
-            if kind == 0 {
-                let s = 5.0;
-                let st = egui::Stroke::new(1.5, ink);
-                painter.line_segment(
-                    [
-                        egui::pos2(c.x - s, c.y - s),
-                        egui::pos2(c.x + s, c.y + s),
-                    ],
-                    st,
-                );
-                painter.line_segment(
-                    [
-                        egui::pos2(c.x - s, c.y + s),
-                        egui::pos2(c.x + s, c.y - s),
-                    ],
-                    st,
-                );
-            } else {
-                painter.line_segment(
-                    [
-                        egui::pos2(c.x - 5.0, c.y + 3.0),
-                        egui::pos2(c.x + 5.0, c.y + 3.0),
-                    ],
-                    egui::Stroke::new(1.5, ink),
-                );
-            }
-            if resp.clicked() {
-                ui.ctx().send_viewport_cmd(cmd);
-            }
-        }
+        self.title_bar(ui, &painter, avail);
 
         // Grid content below the title bar.
         let origin = egui::pos2(avail.min.x.round(), (avail.min.y + TITLE_H).round());
@@ -583,7 +617,10 @@ impl eframe::App for CheeseApp {
             }
         }
 
-        ui.ctx().request_repaint();
+        // only the title shine and the status move, 30 fps is plenty for that.
+        // input still wakes us up right away
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 
@@ -602,22 +639,35 @@ fn load_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // before elevating: with a separate admin account the elevated copy has a
+    // different HKCU, and the browser would never see the handler
+    roblox::register_protocols();
     #[cfg(windows)]
     ensure_admin();
-    roblox::register_protocols();
+    let size = if roblox::protocol_url_from_args().is_some() {
+        splash::SIZE
+    } else {
+        egui::vec2(785.0, 494.0)
+    };
     let mut vp = egui::ViewportBuilder::default()
         .with_title("cheesestrap")
-        .with_inner_size([980.0, 640.0])
+        .with_inner_size(size)
         .with_resizable(false)
         .with_maximize_button(false)
         .with_decorations(false);
     if let Some(icon) = load_icon() {
         vp = vp.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
-    eframe::run_native(
+    let options = eframe::NativeOptions {
+        viewport: vp,
+        centered: true,
+        ..Default::default()
+    };
+    let res = eframe::run_native(
         "cheesestrap",
         options,
-        Box::new(|_cc| Ok(Box::new(CheeseApp::new()))),
-    )
+        Box::new(|cc| Ok(Box::new(CheeseApp::new(&cc.egui_ctx)))),
+    );
+    game::wait_for_game();
+    res
 }

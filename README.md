@@ -2,11 +2,28 @@
 
 [![build](https://github.com/nenquen/cheesestrap/actions/workflows/build.yml/badge.svg)](https://github.com/nenquen/cheesestrap/actions/workflows/build.yml) [![license](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
-A small roblox client bootstrapper. No official installer, the client is
+A small roblox client bootstrapper written in rust. No official installer, the client is
 downloaded into our own `clients/` folder and updated before every launch.
 
 The interface is a ratatui TUI painted inside our own window through egui, so
 there is no console and no terminal window behind it.
+
+## Features
+
+- Installs and updates roblox by itself, no official installer involved
+- The play button on the roblox website launches straight into the game
+- A small launch screen with the game name and progress until roblox is up
+- Shows the game you are playing on discord, on by default
+- A tray icon while you play: game page, discord switch, close roblox, quit
+- Finds and repairs a broken webview2 runtime
+- Updates itself, every setup is checked against its sha256 before it runs
+- Uninstalls roblox completely, official client and studio included
+
+## Install
+
+Grab the setup from the [latest release](https://github.com/nenquen/cheesestrap/releases/latest)
+and run it. Start cheesestrap once after that, it registers itself for the
+website play button.
 
 ## Build
 
@@ -30,13 +47,16 @@ Needs Inno Setup 6.
 ```
 cd installer
 powershell -ExecutionPolicy Bypass -File make-wizard-art.ps1
-powershell -ExecutionPolicy Bypass -File stamp-version.ps1
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DMyAppVersion=2026-10-08-1436 Cheesestrap.iss
+powershell -ExecutionPolicy Bypass -File make-version-txt.ps1 -Version 2026-10-08-1436
 ```
 
 `make-wizard-art.ps1` regenerates `wizard.bmp` and `wizard-small.bmp` from the
 branding logo, run it after changing the logo. The setup lands in
 `installer/output/`.
+
+Uninstalling closes a running game after asking, then removes the clients, logs,
+settings and the website handler along with the app.
 
 ## Where things go
 
@@ -46,20 +66,40 @@ Everything lives next to the exe, so under `C:\Program Files\Cheesestrap`:
 - `logs/` log files, only written when the setting is on
 - `settings.json`
 
+## Discord and the tray icon
+
+While roblox runs, cheesestrap stays next to the clock, reads which game was
+joined from the roblox log and shows it on discord. Both go away together with
+roblox. The discord presence can be switched off in the settings or from the
+tray icon. The discord application id is `APP_ID` in `src/discord.rs`.
+
+## Updates
+
+Every release carries a `version.txt` next to the setup:
+
+```
+version=2026-10-08-1436
+file=Cheesestrap-Setup-2026-10-08-1436-x64.exe
+size=7949423
+sha256=...
+```
+
+The app reads it on every start, every half hour while it stays open, and from
+`check for updates` in the settings. If the file is missing it falls back to the
+github api. Only an installed copy updates itself.
+
 ## CI
 
 `.github/workflows/build.yml` builds the app and then the setup exe on every
 push, and uploads both as artifacts.
 
 `.github/workflows/release.yml` does the same and then publishes a github
-release with the setup exe attached. Push the `release` tag to cut one, the
+release with the setup exe and `version.txt` attached. Push the `release` tag to cut one, the
 release notes come from `installer/notes.txt`.
 
 ## Credits
 
-Built with help from [OpenCode](https://opencode.ai).
-
-<a href="https://opencode.ai" target="_blank"><img src="https://opencode.ai/apple-touch-icon-v3.png" width="72" height="72" alt="OpenCode" /></a>
+Built with help from [Claude](https://claude.com/claude-code).
 
 ## Contributors
 

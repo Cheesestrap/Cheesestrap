@@ -34,6 +34,9 @@ jobs:
         with:
           key: windows-msvc-release
 
+      - name: Run the tests
+        run: cargo test --release --locked
+
       - name: Build the app
         run: cargo build --release --locked
 
@@ -62,6 +65,11 @@ jobs:
         shell: pwsh
         run: |
           & $env:ISCC_EXE /Qp "/DMyAppVersion=$env:CHEESESTRAP_VERSION" "installer\Cheesestrap.iss"
+
+      - name: Write version.txt
+        shell: pwsh
+        run: |
+          & installer\make-version-txt.ps1 -Version $env:CHEESESTRAP_VERSION
 
       - name: Upload the app
         uses: actions/upload-artifact@v4

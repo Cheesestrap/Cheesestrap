@@ -1,6 +1,8 @@
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::mpsc::Sender;
 
 use crate::app::WorkerMsg;
@@ -10,6 +12,9 @@ const VERSION_API: &str =
 const SETUP_CDN: &str = "https://setup.rbxcdn.com";
 
 const APP_SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Settings>\r\n\t<ContentFolder>content</ContentFolder>\r\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\r\n</Settings>\r\n";
+
+/// Keeps console tools from flashing a window, we are a gui process.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn app_base_dir() -> Option<PathBuf> {
     std::env::current_exe()
@@ -36,19 +41,26 @@ pub fn installed_guids() -> Vec<String> {
             }
         }
     }
-    out.sort();
     out
 }
 
+/// The most recently installed client. Guids are hashes, so their order says
+/// nothing about age and the folder time has to decide.
 pub fn latest_installed() -> Option<String> {
-    installed_guids().pop()
+    let dir = clients_dir()?;
+    installed_guids()
+        .into_iter()
+        .max_by_key(|g| fs::metadata(dir.join(g)).and_then(|m| m.modified()).ok())
 }
 
+/// AppSettings.xml is written last, so without it the download was cut short.
 pub fn client_ok(guid: &str) -> bool {
     let Some(dir) = clients_dir().map(|d| d.join(guid)) else {
         return false;
     };
-    dir.join("RobloxPlayerBeta.exe").exists() && dir.join("content").exists()
+    dir.join("RobloxPlayerBeta.exe").exists()
+        && dir.join("content").exists()
+        && dir.join("AppSettings.xml").exists()
 }
 
 pub fn player_exe(guid: &str) -> Option<PathBuf> {
@@ -131,7 +143,43 @@ fn package_subdir(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Holds the clients folder for one install at a time. A second play click on
+/// the website starts a second process, which would otherwise wipe the folder the
+/// first one is still filling. Released when the file is dropped.
+fn lock_clients(tx: &Sender<WorkerMsg>) -> Result<fs::File, String> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let dir = clients_dir().ok_or("no app folder")?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut told = false;
+    loop {
+        match fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(dir.join("install.lock"))
+        {
+            Ok(f) => return Ok(f),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                if !told {
+                    told = true;
+                    let _ = tx.send(WorkerMsg::Log(
+                        "another cheesestrap is installing, waiting for it...".to_string(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
 pub fn download_client(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), String> {
+    let _lock = lock_clients(tx)?;
+    // whoever held the lock may have just installed this very version
+    if client_ok(guid) {
+        return Ok(());
+    }
     let pkgs: Vec<Package> = fetch_manifest(guid)?
         .into_iter()
         .filter(|p| !p.name.ends_with(".exe") && !p.name.contains("RuntimeInstaller"))
@@ -189,35 +237,82 @@ fn download_all(
     Ok(())
 }
 
-pub fn uninstall() -> Result<Vec<String>, String> {
+/// Everything roblox keeps running that would hold its own files open.
+const ROBLOX_PROCESSES: [&str; 5] = [
+    "RobloxPlayerBeta.exe",
+    "RobloxCrashHandler.exe",
+    "RobloxPlayerLauncher.exe",
+    "RobloxStudioBeta.exe",
+    "RobloxStudioLauncherBeta.exe",
+];
+
+/// Removes roblox and reports line by line. One stuck folder does not stop the
+/// rest, a half done uninstall that quits early is worse than one that says
+/// what it could not get.
+pub fn uninstall() -> Vec<String> {
     let mut done: Vec<String> = Vec::new();
-    let _ = Command::new("taskkill")
-        .args(["/F", "/IM", "RobloxPlayerBeta.exe"])
-        .output();
-    if let Some(dir) = clients_dir() {
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-            done.push("removed: our clients folder.".to_string());
+    let mut kill = Command::new("taskkill");
+    kill.arg("/F").creation_flags(CREATE_NO_WINDOW);
+    for name in ROBLOX_PROCESSES {
+        kill.args(["/IM", name]);
+    }
+    let _ = kill.output();
+
+    let folders = [
+        (clients_dir(), "our clients folder"),
+        (roblox_appdata(), "roblox appdata folder"),
+    ];
+    for (dir, what) in folders {
+        let Some(dir) = dir.filter(|d| d.exists()) else {
+            continue;
+        };
+        done.push(match remove_dir_patiently(&dir) {
+            Ok(()) => format!("removed: {what}."),
+            Err(e) => format!("failed to remove {what}: {e}"),
+        });
+    }
+
+    let entries = delete_roblox_registry();
+    // that sweep takes our own website handler with it, put it back or the play
+    // button stays dead until the next start
+    register_protocols();
+    for (n, what) in [
+        (entries, "registry entries"),
+        (delete_roblox_shortcuts(), "shortcut(s)"),
+        (delete_roblox_temp(), "temp file(s)"),
+    ] {
+        if n > 0 {
+            done.push(format!("removed: {n} {what}."));
         }
     }
-    if let Some(dir) = dirs::data_local_dir().map(|d| d.join("Roblox")) {
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-            done.push("removed: official roblox appdata folder.".to_string());
+    done.push("uninstall finished.".to_string());
+    done
+}
+
+fn roblox_appdata() -> Option<PathBuf> {
+    dirs::data_local_dir().map(|d| d.join("Roblox"))
+}
+
+/// A killed process lets go of its files a moment later, so one refusal does
+/// not mean the folder is stuck.
+fn remove_dir_patiently(dir: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(_) if !dir.exists() => return Ok(()),
+            Err(e) if tries >= 10 => return Err(e),
+            Err(_) => tries += 1,
         }
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    done.push(format!("removed: {} registry entries.", delete_roblox_registry()));
-    let (shortcuts, temps) = (delete_roblox_shortcuts(), delete_roblox_temp());
-    if shortcuts > 0 {
-        done.push(format!("removed: {shortcuts} shortcut(s)."));
-    }
-    if temps > 0 {
-        done.push(format!("removed: {temps} temp file(s)."));
-    }
-    if done.is_empty() {
-        done.push("nothing to uninstall.".to_string());
-    }
-    Ok(done)
+}
+
+/// Roblox's own names only. Plenty of unrelated tools have roblox somewhere in
+/// theirs, and those are not ours to delete.
+fn is_official_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    n == "roblox" || n.starts_with("roblox player") || n.starts_with("roblox studio")
 }
 
 fn delete_roblox_registry() -> usize {
@@ -257,7 +352,7 @@ fn delete_roblox_registry() -> usize {
                     .ok()
                     .and_then(|k| k.get_value::<String, _>("DisplayName").ok())
                     .unwrap_or_default();
-                if disp.to_ascii_lowercase().contains("roblox")
+                if is_official_name(&disp)
                     && hk.delete_subkey_all(format!("{path}\\{s}")).is_ok()
                 {
                     n += 1;
@@ -269,33 +364,32 @@ fn delete_roblox_registry() -> usize {
 }
 
 fn delete_roblox_shortcuts() -> usize {
-    let mut dirs = Vec::new();
-    if let Some(d) = dirs::desktop_dir() {
-        dirs.push(d);
-    }
-    if let Some(d) =
-        dirs::data_dir().map(|p| p.join("Microsoft").join("Windows").join("Start Menu").join("Programs"))
-    {
-        dirs.push(d);
-    }
     let mut n = 0usize;
-    let mut stack = dirs;
-    while let Some(dir) = stack.pop() {
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                    continue;
+    // the start menu nests, on the desktop only the top level is looked at,
+    // folders there belong to the user
+    let start_menu =
+        dirs::data_dir().map(|p| p.join("Microsoft\\Windows\\Start Menu\\Programs"));
+    let mut stack: Vec<(PathBuf, bool)> = Vec::new();
+    stack.extend(dirs::desktop_dir().map(|d| (d, false)));
+    stack.extend(start_menu.map(|d| (d, true)));
+    while let Some((dir, nested)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for p in entries.flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                if nested {
+                    stack.push((p, true));
                 }
-                if let Some(name) = e.file_name().to_str() {
-                    if name.to_ascii_lowercase().contains("roblox")
-                        && name.to_ascii_lowercase().ends_with(".lnk")
-                        && fs::remove_file(&p).is_ok()
-                    {
-                        n += 1;
-                    }
-                }
+                continue;
+            }
+            let link = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
+            let ours = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(is_official_name);
+            if link && ours && fs::remove_file(&p).is_ok() {
+                n += 1;
             }
         }
     }
@@ -375,6 +469,17 @@ pub enum Webview2State {
     },
 }
 
+/// Whether a registered location really holds the runtime. The key names the
+/// `Application` folder, the files sit one level down in a version folder.
+pub fn wv2_files_exist(location: &str, version: &str) -> bool {
+    const EXE: &str = "msedgewebview2.exe";
+    if location.is_empty() {
+        return false;
+    }
+    let dir = Path::new(location);
+    dir.join(EXE).exists() || (!version.is_empty() && dir.join(version).join(EXE).exists())
+}
+
 /// Reads the runtime state. `HKLM` is checked through the 32 bit view too since
 /// that is where a per machine install of the x64 runtime registers itself.
 pub fn webview2_state() -> Webview2State {
@@ -391,11 +496,7 @@ pub fn webview2_state() -> Webview2State {
             continue;
         }
         // a key whose location actually holds the runtime wins outright
-        if !location.is_empty()
-            && PathBuf::from(&location)
-                .join("msedgewebview2.exe")
-                .exists()
-        {
+        if wv2_files_exist(&location, &version) {
             return Webview2State::Ok(version);
         }
         found = Some((version, location));
@@ -503,11 +604,10 @@ pub fn install_webview2_runtime(tx: &Sender<WorkerMsg>) -> Result<Vec<String>, S
     }
 }
 
-pub fn has_clients() -> bool {
-    !installed_guids().is_empty()
+/// Whether uninstall has anything to do, our own clients or the official ones.
+pub fn anything_installed() -> bool {
+    !installed_guids().is_empty() || roblox_appdata().is_some_and(|d| d.exists())
 }
-
-
 
 pub fn loader_dll_path(guid: &str) -> Option<PathBuf> {
     clients_dir().map(|d| d.join(guid).join("WebView2Loader.dll"))
@@ -536,25 +636,27 @@ pub fn ensure_loader_dll(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), Strin
     Ok(())
 }
 
-pub fn launch(guid: &str, extra_args: &str) -> Result<(), String> {
+pub fn launch(guid: &str, extra_args: &str) -> Result<Child, String> {
     launch_with(guid, &["--app"], extra_args)
 }
 
-pub fn launch_with_url(guid: &str, url: &str) -> Result<(), String> {
+pub fn launch_with_url(guid: &str, url: &str) -> Result<Child, String> {
     launch_with(guid, &[url], "")
 }
 
-fn launch_with(guid: &str, base_args: &[&str], extra_args: &str) -> Result<(), String> {
+fn launch_with(guid: &str, base_args: &[&str], extra_args: &str) -> Result<Child, String> {
     let exe = player_exe(guid).ok_or("player exe not found")?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(&exe);
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
     for a in base_args {
         cmd.arg(a);
     }
     for a in extra_args.split_whitespace() {
         cmd.arg(a);
     }
-    cmd.spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    cmd.spawn().map_err(|e| e.to_string())
 }
 
 /// Registers roblox:// and roblox-player:// protocols to this exe,
@@ -583,20 +685,39 @@ pub fn register_protocols() {
     }
 }
 
-/// Extracts a roblox-player:// style launch url from our args, if any.
+/// Extracts a roblox-player: or roblox: launch url from our args, if any.
 pub fn protocol_url_from_args() -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    for (i, a) in args.iter().enumerate() {
-        if a == "-player" {
-            if let Some(u) = args.get(i + 1) {
-                return Some(u.clone());
+    std::env::args().skip(1).find(|a| is_launch_url(a))
+}
+
+fn is_launch_url(arg: &str) -> bool {
+    arg.split_once(':').is_some_and(|(scheme, rest)| {
+        !rest.is_empty()
+            && (scheme.eq_ignore_ascii_case("roblox")
+                || scheme.eq_ignore_ascii_case("roblox-player"))
+    })
+}
+
+/// Quotes one argument the way windows programs parse their command line. The
+/// url comes from a web page, it must not be able to break out into more args.
+pub fn quote_arg(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                // double the run of backslashes, then escape the quote itself
+                out.push_str(&"\\".repeat(slashes + 1));
+                slashes = 0;
             }
+            _ => slashes = 0,
         }
-        if a.starts_with("roblox-player:") || (a.starts_with("roblox:") && a.len() > 7) {
-            return Some(a.clone());
-        }
+        out.push(c);
     }
-    None
+    out.push_str(&"\\".repeat(slashes));
+    out.push('"');
+    out
 }
 
 pub fn open_folder() -> Result<(), String> {
@@ -607,10 +728,57 @@ pub fn open_folder() -> Result<(), String> {
             .or(clients_dir()),
         None => clients_dir(),
     };
-    let dir = dir.ok_or("no roblox folder yet")?;
+    // explorer opens documents when the folder does not exist
+    let dir = dir.filter(|d| d.exists()).ok_or("no roblox folder yet")?;
     Command::new("explorer")
         .arg(&dir)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_launch_urls_only() {
+        assert!(is_launch_url("roblox-player:1+launchmode:play+gameinfo:abc"));
+        assert!(is_launch_url("roblox://placeId=1818"));
+        assert!(is_launch_url("Roblox-Player:1"));
+        assert!(!is_launch_url("roblox:"));
+        assert!(!is_launch_url("-player"));
+        assert!(!is_launch_url("https://www.roblox.com"));
+    }
+
+    #[test]
+    fn uninstall_leaves_other_tools_alone() {
+        assert!(is_official_name("Roblox Player"));
+        assert!(is_official_name("Roblox Studio for someone"));
+        assert!(is_official_name("roblox"));
+        assert!(!is_official_name("Roblox Account Manager"));
+        assert!(!is_official_name("my roblox notes"));
+    }
+
+    #[test]
+    fn quoting_cannot_be_escaped() {
+        assert_eq!(quote_arg("roblox:a b"), r#""roblox:a b""#);
+        assert_eq!(quote_arg(r#"a" -x"#), r#""a\" -x""#);
+        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quote_arg(r"a\"), r#""a\\""#);
+        assert_eq!(quote_arg(r"a\b"), r#""a\b""#);
+    }
+
+    #[test]
+    fn webview_files_are_found_in_the_version_folder() {
+        let app = std::env::temp_dir().join(format!("cheesestrap-wv2-{}", std::process::id()));
+        let loc = app.to_string_lossy().to_string();
+        fs::create_dir_all(app.join("1.2.3.4")).unwrap();
+        assert!(!wv2_files_exist(&loc, "1.2.3.4"));
+        fs::write(app.join("1.2.3.4").join("msedgewebview2.exe"), "").unwrap();
+        assert!(wv2_files_exist(&loc, "1.2.3.4"));
+        assert!(!wv2_files_exist(&loc, ""));
+        assert!(!wv2_files_exist("", "1.2.3.4"));
+        fs::remove_dir_all(&app).unwrap();
+    }
 }

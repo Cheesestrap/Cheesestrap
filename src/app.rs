@@ -19,8 +19,12 @@ pub enum WorkerMsg {
         done: u64,
         total: u64,
     },
-    InstallDone(Result<String, String>),
-    Launched(Result<String, String>),
+    /// Client is in place, the launch follows.
+    Installed(String),
+    InstallFailed(String),
+    /// Name of the game the website launch is for.
+    Joining(String),
+    Launched(Result<crate::game::Game, String>),
     Uninstalled(Vec<String>),
     WebviewFixed(Vec<String>),
     /// `Ok(None)` means already up to date.
@@ -34,38 +38,19 @@ struct SavedSettings {
     logs_to_file: bool,
     #[serde(default = "default_true")]
     show_hints: bool,
-    /// unix seconds of the last successful github check
-    #[serde(default)]
-    checked_at: u64,
-    /// which build ran that check. an app that was just installed has a cache
-    /// written by the version it replaced, so this forces a fresh look.
-    #[serde(default)]
-    checked_for: String,
-    /// what that check found, kept so an update still shows while offline or
-    /// while github is rate limiting us
-    #[serde(default)]
-    seen: Option<crate::update::Release>,
+    #[serde(default = "default_true")]
+    discord: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
-/// How long a github answer stays good.
-///
-/// GitHub allows 60 requests an hour per ip, so this has to exist at all, but
-/// it must stay short. Six hours meant a release could sit invisible all
-/// afternoon, and worse, a user whose cache was fresh could not see the very
-/// update that fixed whatever the cache was hiding. Half an hour is two
-/// requests an hour per user, which leaves plenty of headroom on the limit.
-const CHECK_INTERVAL: u64 = 30 * 60;
+/// How often a window left open asks again.
+const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+/// How long the uninstall row stays armed after the first press.
+const CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn settings_path() -> Option<std::path::PathBuf> {
     crate::roblox::app_base_dir().map(|d| d.join("settings.json"))
@@ -78,20 +63,30 @@ fn load_saved() -> Option<SavedSettings> {
 }
 
 fn save_settings(app: &App) {
-    let Some(p) = settings_path() else {
-        return;
-    };
-    if std::fs::create_dir_all(p.parent().unwrap()).is_err() {
-        return;
-    }
     let s = SavedSettings {
         logs_to_file: app.logs_to_file,
         show_hints: app.show_hints,
-        checked_at: app.checked_at,
-        checked_for: app.checked_for.clone(),
-        seen: app.seen.clone(),
+        discord: crate::discord::enabled(),
     };
-    if let Ok(text) = serde_json::to_string_pretty(&s) {
+    write_saved(&s);
+}
+
+/// Saves the discord switch alone, for the tray where no app is around.
+pub fn store_presence() {
+    let mut s = load_saved().unwrap_or(SavedSettings {
+        logs_to_file: false,
+        show_hints: true,
+        discord: true,
+    });
+    s.discord = crate::discord::enabled();
+    write_saved(&s);
+}
+
+fn write_saved(s: &SavedSettings) {
+    let Some(p) = settings_path() else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string_pretty(s) {
         let _ = std::fs::write(p, text);
     }
 }
@@ -105,6 +100,10 @@ pub struct App {
     pub settings_idx: usize,
     pub logs_to_file: bool,
     pub show_hints: bool,
+    /// From pressing play until the roblox window is up, shows the splash.
+    pub launching: bool,
+    pub joining: Option<String>,
+    pub game: Option<crate::game::Game>,
     pub close_at: Option<std::time::Instant>,
     pub can_uninstall: bool,
     pub webview_ok: bool,
@@ -125,10 +124,16 @@ pub struct App {
     pub update_pct: u8,
     /// The notice box in grid cells, so egui can drop the logo into it.
     pub notice_rect: Option<(u16, u16, u16, u16)>,
-    /// Update check cache, see `check_update` for why this exists.
-    pub checked_at: u64,
-    pub checked_for: String,
-    pub seen: Option<crate::update::Release>,
+    /// When the last update check started, `None` before the first one.
+    pub checked_at: Option<std::time::Instant>,
+    /// A check is on its way, so a second one would only double the answer.
+    pub checking: bool,
+    /// How the last check went, for the settings row.
+    pub check_note: &'static str,
+    /// Set by the first press on uninstall, the second one goes through.
+    pub uninstall_armed: Option<std::time::Instant>,
+    /// Share of the running download, for the bar under the title.
+    pub progress: Option<f32>,
     pub tx: Sender<WorkerMsg>,
     pub rx: Receiver<WorkerMsg>,
 }
@@ -138,10 +143,8 @@ impl App {
         let saved = load_saved();
         // read everything off it before the struct literal moves it
         let logs_to_file = saved.as_ref().map(|s| s.logs_to_file).unwrap_or(false);
+        crate::discord::set_enabled(saved.as_ref().map(|s| s.discord).unwrap_or(true));
         let show_hints = saved.as_ref().map(|s| s.show_hints).unwrap_or(true);
-        let checked_at = saved.as_ref().map(|s| s.checked_at).unwrap_or(0);
-        let checked_for = saved.as_ref().map(|s| s.checked_for.clone()).unwrap_or_default();
-        let seen = saved.and_then(|s| s.seen);
         Self {
             focus: Focus::Menu,
             using_keyboard: false,
@@ -151,8 +154,11 @@ impl App {
             settings_idx: 0,
             logs_to_file,
             show_hints,
+            launching: false,
+            joining: None,
+            game: None,
             close_at: None,
-            can_uninstall: roblox::has_clients(),
+            can_uninstall: roblox::anything_installed(),
             webview_ok: matches!(roblox::webview2_state(), roblox::Webview2State::Ok(_)),
             log_view_end: None,
             hover: None,
@@ -171,9 +177,11 @@ impl App {
             updating: false,
             update_pct: 0,
             notice_rect: None,
-            checked_at,
-            checked_for,
-            seen,
+            checked_at: None,
+            checking: false,
+            check_note: "",
+            uninstall_armed: None,
+            progress: None,
             tx,
             rx,
         }
@@ -188,28 +196,31 @@ impl App {
     }
 
     pub fn refresh_flags(&mut self) {
-        self.can_uninstall = roblox::has_clients();
+        self.can_uninstall = roblox::anything_installed();
         self.webview_ok = matches!(roblox::webview2_state(), roblox::Webview2State::Ok(_));
     }
 
+    /// Whether the next press on uninstall really does it.
+    pub fn uninstall_confirming(&self) -> bool {
+        self.uninstall_armed
+            .is_some_and(|t| t.elapsed() < CONFIRM_WINDOW)
+    }
+
+    /// Wipes roblox on the second press, the first one only arms the row.
     pub fn uninstall_roblox(&mut self) {
         if self.busy {
             return;
         }
+        if !self.uninstall_confirming() {
+            self.uninstall_armed = Some(std::time::Instant::now());
+            return;
+        }
+        self.uninstall_armed = None;
         self.busy = true;
+        self.push_log("uninstalling everything roblox...");
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(WorkerMsg::Log("uninstalling everything roblox...".to_string()));
-            match roblox::uninstall() {
-                Ok(lines) => {
-                    let _ = tx.send(WorkerMsg::Uninstalled(lines));
-                }
-                Err(e) => {
-                    let _ = tx.send(WorkerMsg::Uninstalled(vec![format!(
-                        "uninstall failed: {e}"
-                    )]));
-                }
-            }
+            let _ = tx.send(WorkerMsg::Uninstalled(roblox::uninstall()));
         });
     }
 
@@ -222,18 +233,12 @@ impl App {
             let hk = RegKey::predef(hive);
             // only drop it when the folder it names is really gone, never a
             // working install
-            let location = hk
-                .open_subkey(&sub)
-                .ok()
-                .and_then(|k| k.get_value::<String, _>("location").ok())
-                .unwrap_or_default();
-            if location.is_empty() {
+            let Ok(key) = hk.open_subkey(&sub) else {
                 continue;
-            }
-            if std::path::Path::new(&location)
-                .join("msedgewebview2.exe")
-                .exists()
-            {
+            };
+            let location = key.get_value::<String, _>("location").unwrap_or_default();
+            let version = key.get_value::<String, _>("pv").unwrap_or_default();
+            if location.is_empty() || roblox::wv2_files_exist(&location, &version) {
                 continue;
             }
             if hk.delete_subkey_all(&sub).is_ok() {
@@ -305,54 +310,46 @@ impl App {
     }
 
     /// Asks github whether a newer release is out. Runs on its own thread and
-    /// never blocks the ui, a slow or blocked api just means no popup.
+    /// never blocks the ui, a slow or blocked github just means no popup.
     pub fn check_update(&mut self) {
-        if self.updating {
+        if self.updating || self.checking {
             return;
         }
+        self.checked_at = Some(std::time::Instant::now());
         if !crate::update::can_self_update() {
-            self.push_log(
-                "not an installed copy, skipping the cheesestrap update check.".to_string(),
-            );
+            self.check_note = "only for installed copies";
+            self.push_log("not an installed copy, skipping the cheesestrap update check.");
             return;
         }
-        // Only github knows about a new release, but asking it costs one of 60
-        // requests per hour per ip address. Checking on every launch meant a
-        // handful of restarts, or two people behind the same router, burned
-        // that quota and then every user silently stopped getting updates
-        // because the api started answering 403.
-        //
-        // So the answer is cached on disk. A cached update is still shown, so
-        // being offline or throttled never hides an update that is waiting.
-        let now = unix_now();
-        // A cache written by a different build is not ours to trust. Right
-        // after an update install the old settings file is still on disk, and
-        // honouring its timestamp meant a fresh install could sit on "up to
-        // date" without ever asking, which is exactly when an update is most
-        // likely waiting.
-        let mine = self.checked_for == crate::update::current();
-        let fresh = mine && now.saturating_sub(self.checked_at) < CHECK_INTERVAL;
-        let pending = self
-            .seen
-            .clone()
-            .filter(|s| crate::update::newer(&s.version, crate::update::current()));
-
-        if fresh {
-            // the cached answer still stands, so answer from it and skip the
-            // api entirely rather than showing the same thing twice
-            match pending {
-                Some(rel) => self.offer_update(rel),
-                None => self.push_log("cheesestrap is up to date.".to_string()),
-            }
-            return;
-        }
-        // stale cache. ask again. if we already know about an update the
-        // screen stays up in the meantime and a failure costs nothing.
+        self.checking = true;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let r = crate::update::check(&tx);
-            let _ = tx.send(WorkerMsg::UpdateCheck(r));
+            let _ = tx.send(WorkerMsg::UpdateCheck(crate::update::check()));
         });
+    }
+
+    /// Repeats the check for a window that stays open. Called every frame.
+    pub fn check_update_if_due(&mut self) {
+        let due = self
+            .checked_at
+            .is_none_or(|t| t.elapsed() >= CHECK_INTERVAL);
+        if due && self.update.is_none() && crate::update::can_self_update() {
+            self.check_update();
+        }
+    }
+
+    /// The update screen owns the window, but never over a download or a game
+    /// that is about to start. It shows up as soon as that is done.
+    pub fn update_screen(&self) -> bool {
+        self.updating || (self.update.is_some() && !self.busy && !self.launching)
+    }
+
+    /// Lets the user back into the app after a failed update. The update screen
+    /// has no way past it, so staying there would lock them out of playing.
+    fn update_failed(&mut self, why: String) {
+        self.updating = false;
+        self.update = None;
+        self.push_log(why);
     }
 
     fn offer_update(&mut self, rel: crate::update::Release) {
@@ -373,6 +370,7 @@ impl App {
             return;
         };
         self.updating = true;
+        crate::game::stop_waiting();
         self.update_pct = 0;
         self.push_log(format!(
             "updating to cheesestrap {}...",
@@ -407,7 +405,7 @@ impl App {
         if end >= len {
             self.log_view_end = None;
         } else {
-            self.log_view_end = Some(end.max(0) as usize);
+            self.log_view_end = Some(end.max(1) as usize);
         }
     }
 
@@ -418,15 +416,19 @@ impl App {
         self.busy = true;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let installed = roblox::latest_installed();
-            let latest = roblox::fetch_latest_guid()
-                .map_err(|e| e.to_string())
-                .ok();
+            let latest = roblox::fetch_latest_guid().ok();
+            let installed = latest
+                .clone()
+                .filter(|g| roblox::client_ok(g))
+                .or_else(roblox::latest_installed);
             let _ = tx.send(WorkerMsg::Versions { installed, latest });
         });
     }
 
     pub fn play_label(&self) -> &'static str {
+        if self.busy {
+            return "working";
+        }
         match (&self.installed, &self.latest) {
             (Some(a), Some(b)) if a == b => {
                 if roblox::client_ok(a) {
@@ -454,34 +456,47 @@ impl App {
             return;
         }
         self.busy = true;
+        self.launching = true;
+        self.game = None;
+        self.joining = None;
         self.logged_pct = 0;
         let tx = self.tx.clone();
+        // only decoration, so it must not hold up the launch
+        if let Some(place) = join_url.as_deref().and_then(crate::game::place_in_url) {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                if let Some(g) = crate::game::game_at(place) {
+                    let _ = tx.send(WorkerMsg::Joining(g.name));
+                }
+            });
+        }
         let extra_args = self.extra_args.clone();
-        let installed = self.installed.clone();
         thread::spawn(move || {
             let _ = tx.send(WorkerMsg::Log("checking for updates...".to_string()));
             let latest = match roblox::fetch_latest_guid() {
                 Ok(g) => g,
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::InstallDone(Err(format!(
-                        "version check failed: {e}"
-                    ))));
-                    return;
+                    // a complete client we already have beats not playing
+                    let Some(g) = roblox::latest_installed().filter(|g| roblox::client_ok(g))
+                    else {
+                        let _ = tx.send(WorkerMsg::InstallFailed(format!(
+                            "version check failed: {e}"
+                        )));
+                        return;
+                    };
+                    let _ = tx.send(WorkerMsg::Log(format!(
+                        "version check failed, using the installed client: {e}"
+                    )));
+                    g
                 }
             };
-            if installed.as_deref() != Some(latest.as_str())
-                || !roblox::client_ok(&latest)
-            {
+            if !roblox::client_ok(&latest) {
                 let _ = tx.send(WorkerMsg::Log(format!("updating to {latest}...")));
-                match roblox::download_client(&latest, &tx) {
-                    Ok(()) => {
-                        let _ = tx.send(WorkerMsg::InstallDone(Ok(latest.clone())));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(WorkerMsg::InstallDone(Err(e)));
-                    }
+                if let Err(e) = roblox::download_client(&latest, &tx) {
+                    let _ = tx.send(WorkerMsg::InstallFailed(e));
+                    return;
                 }
-                return;
+                let _ = tx.send(WorkerMsg::Installed(latest.clone()));
             }
             if let Err(e) = roblox::ensure_loader_dll(&latest, &tx) {
                 let _ = tx.send(WorkerMsg::Launched(Err(format!(
@@ -493,22 +508,50 @@ impl App {
                 Some(u) => roblox::launch_with_url(&latest, u),
                 None => roblox::launch(&latest, &extra_args),
             };
-            match launched {
-                Ok(()) => {
-                    let _ = tx.send(WorkerMsg::Launched(Ok(
-                        "roblox launched. have fun!".to_string(),
-                    )));
-                }
-                Err(e) => {
-                    let _ = tx.send(WorkerMsg::Launched(Err(format!(
-                        "launch failed: {e}"
-                    ))));
-                }
-            }
+            let _ = tx.send(WorkerMsg::Launched(
+                launched.map(crate::game::Game::watch),
+            ));
         });
     }
 
+    /// Trades the splash for the roblox window once that is up.
+    pub fn follow_launch(&mut self) {
+        let Some(game) = self.game.as_ref().filter(|_| self.launching) else {
+            return;
+        };
+        if game.window_up() || game.started.elapsed().as_secs() >= 45 {
+            self.launching = false;
+            // stay open when an update is waiting, someone who only ever plays
+            // from the website would never get it otherwise
+            if self.update.is_none() {
+                self.close_at = Some(std::time::Instant::now());
+            }
+        } else if game.gone() {
+            self.launch_failed("launch failed: roblox closed before its window came up.".into());
+        }
+    }
+
+    /// Back to the full window, where the log says what went wrong.
+    fn launch_failed(&mut self, why: String) {
+        self.busy = false;
+        self.launching = false;
+        self.game = None;
+        self.menu_idx = 0;
+        self.push_log(why);
+    }
+
+    fn client_ready(&mut self, guid: String) {
+        self.push_log(format!("ready: {guid}"));
+        // the launch check may have found a newer build than startup did
+        self.latest = Some(guid.clone());
+        self.installed = Some(guid);
+        self.refresh_flags();
+    }
+
     pub fn drain(&mut self) {
+        if !self.busy {
+            self.progress = None;
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WorkerMsg::Log(line) => self.push_log(line),
@@ -522,10 +565,12 @@ impl App {
                 WorkerMsg::Progress { done, total } => {
                     let Some(pct) = done.checked_mul(100).and_then(|d| d.checked_div(total))
                     else {
-                        return;
+                        continue;
                     };
                     if self.updating {
-                        self.update_pct = pct as u8;
+                        self.update_pct = pct.min(100) as u8;
+                    } else {
+                        self.progress = Some((pct as f32 / 100.0).min(1.0));
                     }
                     // the update screen has its own bar, no need to spam the log
                     if !self.updating && pct < 100 && pct / 25 > self.logged_pct / 25 {
@@ -533,27 +578,15 @@ impl App {
                         self.push_log(format!("downloaded {pct}%..."));
                     }
                 }
-                WorkerMsg::InstallDone(Ok(guid)) => {
-                    self.installed = Some(guid.clone());
+                WorkerMsg::Installed(guid) => self.client_ready(guid),
+                WorkerMsg::InstallFailed(e) => self.launch_failed(format!("install failed: {e}")),
+                WorkerMsg::Joining(name) => self.joining = Some(name),
+                WorkerMsg::Launched(Ok(game)) => {
                     self.busy = false;
-                    self.refresh_flags();
-                    self.push_log(format!("ready: {guid}"));
+                    self.game = Some(game);
+                    self.push_log("roblox launched. have fun!");
                 }
-                WorkerMsg::InstallDone(Err(e)) => {
-                    self.busy = false;
-                    self.push_log(format!("install failed: {e}"));
-                }
-                WorkerMsg::Launched(Ok(line)) => {
-                    self.busy = false;
-                    self.push_log(line);
-                    self.close_at = Some(
-                        std::time::Instant::now() + std::time::Duration::from_secs(3),
-                    );
-                }
-                WorkerMsg::Launched(Err(e)) => {
-                    self.busy = false;
-                    self.push_log(format!("launch failed: {e}"));
-                }
+                WorkerMsg::Launched(Err(e)) => self.launch_failed(format!("launch failed: {e}")),
                 WorkerMsg::Uninstalled(lines) => {
                     self.busy = false;
                     self.installed = None;
@@ -570,29 +603,23 @@ impl App {
                     self.push_log(Self::webview2_summary());
                     self.refresh_flags();
                 }
-                WorkerMsg::UpdateCheck(Ok(Some(rel))) => {
-                    self.checked_at = unix_now();
-                    self.checked_for = crate::update::current().to_string();
-                    self.seen = Some(rel.clone());
-                    self.save();
-                    self.offer_update(rel);
-                }
-                WorkerMsg::UpdateCheck(Ok(None)) => {
-                    self.checked_at = unix_now();
-                    self.checked_for = crate::update::current().to_string();
-                    self.seen = None;
-                    self.save();
-                    self.push_log("cheesestrap is up to date.".to_string());
-                }
-                WorkerMsg::UpdateCheck(Err(e)) => {
-                    // Offline, throttled or github having a bad day. Count it
-                    // as a check anyway, otherwise every launch hammers a
-                    // server that already said no, and once the hour is up
-                    // nobody will be asking at all.
-                    self.checked_at = unix_now();
-                    self.checked_for = crate::update::current().to_string();
-                    self.save();
-                    self.push_log(format!("update check skipped: {e}"));
+                WorkerMsg::UpdateCheck(res) => {
+                    self.checking = false;
+                    match res {
+                        Ok(Some(rel)) => {
+                            // too late to leave now, the update comes first
+                            self.close_at = None;
+                            self.offer_update(rel);
+                        }
+                        Ok(None) => {
+                            self.check_note = "up to date";
+                            self.push_log("cheesestrap is up to date.");
+                        }
+                        Err(e) => {
+                            self.check_note = "failed, see the log";
+                            self.push_log(format!("update check failed: {e}"));
+                        }
+                    }
                 }
                 WorkerMsg::UpdateDownloaded(Ok(path)) => {
                     match crate::update::spawn_setup(&path) {
@@ -607,15 +634,11 @@ impl App {
                                     + std::time::Duration::from_millis(1400),
                             );
                         }
-                        Err(e) => {
-                            self.updating = false;
-                            self.push_log(e);
-                        }
+                        Err(e) => self.update_failed(e),
                     }
                 }
                 WorkerMsg::UpdateDownloaded(Err(e)) => {
-                    self.updating = false;
-                    self.push_log(format!("update failed: {e}"));
+                    self.update_failed(format!("update failed: {e}"));
                 }
             }
         }

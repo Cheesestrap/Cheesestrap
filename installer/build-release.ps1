@@ -37,5 +37,7 @@ Remove-Item (Join-Path $out "*.exe") -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "ISCC failed" }
 Pop-Location
 
+& (Join-Path $PSScriptRoot "make-version-txt.ps1") -Version $env:CHEESESTRAP_VERSION
+
 Get-ChildItem (Join-Path $PSScriptRoot "output") -Filter "*.exe" |
     ForEach-Object { Write-Host "built $($_.Name) $([math]::Round($_.Length / 1MB, 1))MB" }

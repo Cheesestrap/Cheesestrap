@@ -1,12 +1,20 @@
 //! Self update: ask the github releases api whether a newer cheesestrap is
 //! out, pull its setup exe, and hand the install over to it.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Sender;
 
 use crate::app::WorkerMsg;
 
+/// What the release workflow publishes next to the setup. A plain file download
+/// has no hourly quota, unlike the api, so it can be asked on every start.
+const VERSION_TXT: &str =
+    "https://github.com/nenquen/cheesestrap/releases/download/release/version.txt";
+const DOWNLOADS: &str = "https://github.com/nenquen/cheesestrap/releases/download/release";
+
+/// Only the fallback, for a release that carries no version.txt.
 const API: &str = "https://api.github.com/repos/nenquen/cheesestrap/releases?per_page=10";
 
 /// The running version.
@@ -30,12 +38,14 @@ pub fn can_self_update() -> bool {
     dir.join("unins000.exe").exists() || dir.join("unins000.dat").exists()
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone)]
 pub struct Release {
     pub version: String,
     pub asset_name: String,
     pub asset_url: String,
     pub size: u64,
+    /// lowercase hex, checked before the setup is allowed to run
+    pub sha256: Option<String>,
 }
 
 /// Compares the number groups, so `2026-10-08-1415` beats `2026-10-07-0900`
@@ -85,11 +95,11 @@ pub fn pretty(version: &str) -> String {
     )
 }
 
-/// Pulls the version out of `Cheesestrap-Setup-2026-10-08-1415-x64.exe`. The
 fn header_num(res: &reqwest::blocking::Response, name: &str) -> Option<u64> {
     res.headers().get(name)?.to_str().ok()?.parse().ok()
 }
 
+/// Pulls the version out of `Cheesestrap-Setup-2026-10-08-1415-x64.exe`. The
 /// tag itself is always just "release", so the asset name is what carries it.
 fn version_from_asset(name: &str) -> Option<String> {
     let rest = name.strip_prefix("Cheesestrap-Setup-")?;
@@ -104,69 +114,104 @@ fn version_from_asset(name: &str) -> Option<String> {
     Some(rest.to_string())
 }
 
-/// `Ok(None)` means we are already on the newest release.
+/// Reads version.txt, `key=value` per line:
 ///
+/// ```text
+/// version=2026-10-08-1415
+/// file=Cheesestrap-Setup-2026-10-08-1415-x64.exe
+/// size=7949423
+/// sha256=81ae...
+/// ```
+///
+/// Strict on purpose. Whatever this returns gets downloaded and run as admin.
+fn parse_version_txt(text: &str) -> Option<Release> {
+    let get = |key: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let version = get("version")?;
+    let asset_name = get("file")?;
+    // also rules out a path in the file name, only digits fit the pattern
+    if version_from_asset(&asset_name)? != version {
+        return None;
+    }
+    Some(Release {
+        version,
+        asset_url: format!("{DOWNLOADS}/{asset_name}"),
+        asset_name,
+        size: get("size")?.parse().ok()?,
+        sha256: Some(get("sha256").and_then(|h| clean_sha256(&h))?),
+    })
+}
+
+fn clean_sha256(hash: &str) -> Option<String> {
+    (hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+fn fetch_version_txt() -> Option<Release> {
+    let text = crate::net::client()
+        .get(VERSION_TXT)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .text()
+        .ok()?;
+    parse_version_txt(&text)
+}
+
+/// `Ok(None)` means we are already on the newest release.
+pub fn check() -> Result<Option<Release>, String> {
+    let best = match fetch_version_txt() {
+        Some(rel) => rel,
+        None => fetch_from_api()?,
+    };
+    Ok(newer(&best.version, current()).then_some(best))
+}
+
 /// The rate limit is unauthenticated, 60 requests an hour for the whole ip
 /// address, so it is worth reading the headers back out. A silent 403 that we
 /// treat as "no update" is how a version check quietly dies.
-pub fn check(tx: &Sender<WorkerMsg>) -> Result<Option<Release>, String> {
+fn fetch_from_api() -> Result<Release, String> {
     let res = crate::net::client()
         .get(API)
         .header("accept", "application/vnd.github+json")
         .send()
         .map_err(|e| format!("could not reach github: {e}"))?;
 
-    let remaining = header_num(&res, "x-ratelimit-remaining");
-    let reset = header_num(&res, "x-ratelimit-reset").unwrap_or(0);
-
     if !res.status().is_success() {
-        if res.status().as_u16() == 403 && remaining == Some(0) {
-            let mins = reset.saturating_sub(crate::app::unix_now()) / 60 + 1;
-            let msg = format!("github rate limit reached, asks again in {mins} min.");
-            tx.send(WorkerMsg::Log(msg.clone())).ok();
-            return Err(msg);
+        if res.status().as_u16() == 403 && header_num(&res, "x-ratelimit-remaining") == Some(0) {
+            let reset = header_num(&res, "x-ratelimit-reset").unwrap_or(0);
+            let mins = reset.saturating_sub(unix_now()) / 60 + 1;
+            return Err(format!("github rate limit reached, try again in {mins} min."));
         }
-        return Err(format!("version check failed: {}", res.status()));
-    }
-    if let Some(left) = remaining {
-        if left <= 10 {
-            tx.send(WorkerMsg::Log(format!(
-                "github rate limit is down to {left} of 60 for this ip."
-            )))
-            .ok();
-        }
+        return Err(format!("github answered {}", res.status()));
     }
 
-    let body = res.text().map_err(|e| format!("version check failed: {e}"))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&body).map_err(|e| format!("bad release json: {e}"))?;
-    let releases = v
-        .as_array()
-        .ok_or("release list was not an array.".to_string())?;
+    let v: serde_json::Value = res.json().map_err(|e| format!("bad release json: {e}"))?;
+    let releases = v.as_array().ok_or("release list was not an array.")?;
 
     // Not /releases/latest on purpose. github decides "latest" by created_at,
     // and we keep amending the same release instead of making a new one, so its
-    // created_at never moves. The day a second release exists the endpoint can
-    // hand back the old one. Taking the highest version across everything we
+    // created_at never moves. Taking the highest version across everything we
     // see does not care about ordering at all.
     let mut best: Option<Release> = None;
-    for r in releases {
-        let Some(rel) = parse_release(r) else {
-            continue;
-        };
-        let better = best
-            .as_ref()
-            .is_none_or(|b| newer(&rel.version, &b.version));
-        if better {
+    for rel in releases.iter().filter_map(parse_release) {
+        if best.as_ref().is_none_or(|b| newer(&rel.version, &b.version)) {
             best = Some(rel);
         }
     }
+    best.ok_or_else(|| "no release with an installable exe.".to_string())
+}
 
-    let best = best.ok_or("no release with an installable exe.".to_string())?;
-    if !newer(&best.version, current()) {
-        return Ok(None);
-    }
-    Ok(Some(best))
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Pulls the setup asset and the version out of one release object.
@@ -201,6 +246,10 @@ fn parse_release(release: &serde_json::Value) -> Option<Release> {
         asset_name,
         asset_url,
         size: pick["size"].as_u64().unwrap_or(0),
+        sha256: pick["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .and_then(clean_sha256),
     })
 }
 
@@ -216,7 +265,23 @@ pub fn download(release: &Release, tx: &Sender<WorkerMsg>) -> Result<PathBuf, St
 
     let tmp = std::env::temp_dir().join(&release.asset_name);
     crate::net::download_to_checked(&release.asset_url, &tmp, tx, release.size)?;
+    if let Some(want) = &release.sha256 {
+        let got = file_sha256(&tmp)?;
+        if &got != want {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("the setup does not match its checksum.".to_string());
+        }
+    }
     Ok(tmp)
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Runs the setup after we are out of the way.
@@ -232,14 +297,13 @@ pub fn spawn_setup(setup: &Path) -> Result<(), String> {
     let pid = std::process::id();
     // inno re-launches itself out of a temp folder, so this copy is free to
     // delete once the setup is done with it
+    let path = setup.display().to_string().replace('\'', "''");
     let script = format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-         $p = Start-Process -FilePath '{}' -Verb RunAs -PassThru \
+         $p = Start-Process -FilePath '{path}' -Verb RunAs -PassThru \
          -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'; \
          $p.WaitForExit(); \
-         Remove-Item '{}' -Force -ErrorAction SilentlyContinue",
-        setup.display(),
-        setup.display()
+         Remove-Item '{path}' -Force -ErrorAction SilentlyContinue"
     );
     Command::new("powershell")
         .args([
@@ -249,6 +313,7 @@ pub fn spawn_setup(setup: &Path) -> Result<(), String> {
             "-Command",
             &script,
         ])
+        .creation_flags(crate::roblox::CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not start the setup: {e}"))
@@ -282,6 +347,25 @@ mod tests {
         let day_first = "08-10-2026-1445"; // same day, seven minutes later
         assert!(!newer(day_first, installed), "day first cannot be shipped");
         assert!(newer("2026-10-08-1445", installed), "iso can");
+    }
+
+    #[test]
+    fn version_txt_is_read_strictly() {
+        let hash = "AB".repeat(32);
+        let good = format!(
+            "version=2026-10-08-1415\r\nfile=Cheesestrap-Setup-2026-10-08-1415-x64.exe\r\nsize=42\r\nsha256={hash}\r\n"
+        );
+        let rel = parse_version_txt(&good).unwrap();
+        assert_eq!(rel.version, "2026-10-08-1415");
+        assert_eq!(rel.size, 42);
+        assert_eq!(rel.sha256, Some("ab".repeat(32)));
+        assert!(rel.asset_url.ends_with("/release/Cheesestrap-Setup-2026-10-08-1415-x64.exe"));
+
+        // no hash, wrong file for the version, a path, a github error page
+        assert!(parse_version_txt(&good.replace("sha256", "md5")).is_none());
+        assert!(parse_version_txt(&good.replace("version=2026", "version=2027")).is_none());
+        assert!(parse_version_txt(&good.replace("file=", "file=..\\")).is_none());
+        assert!(parse_version_txt("<html>Not Found</html>").is_none());
     }
 
     #[test]
