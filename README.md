@@ -102,9 +102,6 @@ The app reads it on every start, every half hour while it stays open, and from
 `check for updates` in the settings. If the file is missing it falls back to the
 github api. Only an installed copy updates itself.
 
-The setup with a date in its name is the same file. Builds up to 2026-12-28-1109
-look for that name, so it stays around until those are gone.
-
 ## CI
 
 `.github/workflows/build.yml` builds the app and then the setup exe on every

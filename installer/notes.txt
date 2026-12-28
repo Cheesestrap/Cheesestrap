@@ -7,8 +7,7 @@ this build:
 
 - discord rich presence shows up again. it often read the log of the roblox
   crash handler instead of the one from the game
-- the setup is just Cheesestrap-Setup.exe now. the one with a date is the same
-  file, older builds need it to find this update
+- the setup is just Cheesestrap-Setup.exe now
 - no more separate start menu entry for studio, it opens from its own page
 
 built with claude, https://claude.com/claude-code

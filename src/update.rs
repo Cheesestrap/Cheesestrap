@@ -379,7 +379,7 @@ mod tests {
                 "name": title,
                 "assets": [
                     { "name": "version.txt", "browser_download_url": "https://x/v" },
-                    // the copy for builds that look for a date in the name
+                    // how older releases named it, not ours to pick
                     {
                         "name": "Cheesestrap-Setup-2026-10-08-1415-x64.exe",
                         "browser_download_url": "https://x/old",
