@@ -20,7 +20,7 @@ use ratatui::{backend::TestBackend, Terminal};
 
 use app::{App, Focus};
 use product::Request;
-use ui::{HotAction, HotZone};
+use ui::{HotAction, HotZone, Setting};
 
 const COLS: u16 = 100;
 const ROWS: u16 = 30;
@@ -149,33 +149,16 @@ impl CheeseApp {
                 Focus::Content => {
                     if app.show_settings() {
                         match code {
-                            KeyCode::Up => {
-                                app.settings_idx = app.settings_idx.saturating_sub(1)
+                            KeyCode::Up | KeyCode::Down => {
+                                let down = matches!(code, KeyCode::Down);
+                                app.settings_idx = Setting::step(app, app.settings_idx, down);
                             }
-                            KeyCode::Down => app.settings_idx = (app.settings_idx + 1).min(5),
-                            KeyCode::Enter | KeyCode::Char(' ') => match app.settings_idx {
-                                0 => {
-                                    app.logs_to_file = !app.logs_to_file;
-                                    if app.logs_to_file {
-                                        app.push_log(
-                                            "file logging on. check the logs folder next to the app.".to_string(),
-                                        );
-                                    }
-                                    app.save();
+                            KeyCode::Enter | KeyCode::Char(' ') => {
+                                let setting = Setting::ALL[app.settings_idx];
+                                if setting.enabled(app) {
+                                    app.press_setting(setting);
                                 }
-                                1 => {
-                                    app.show_hints = !app.show_hints;
-                                    app.save();
-                                }
-                                2 => {
-                                    discord::set_enabled(!discord::enabled());
-                                    app.save();
-                                }
-                                3 => app.check_update(),
-                                4 if !app.webview_ok => app.repair_webview2(),
-                                5 if app.can_uninstall => app.uninstall_roblox(),
-                                _ => {}
-                            },
+                            }
                             _ => {}
                         }
                     } else {
@@ -262,6 +245,30 @@ fn ensure_admin() {
     }
 }
 
+/// Has windows 11 round the window, the way it does for every other one, but
+/// without its outline. Older versions refuse and the window stays square.
+#[cfg(windows)]
+fn round_window(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    let Ok(RawWindowHandle::Win32(handle)) = cc.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    let set = |what: i32, value: u32| unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as _,
+            what as u32,
+            (&value as *const u32).cast(),
+            4,
+        );
+    };
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32);
+    set(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+}
+
 /// Passes a studio login straight on. The studio waiting for it is already
 /// installed and open, so there is nothing to update, show or elevate for.
 fn hand_over_login() -> bool {
@@ -305,11 +312,13 @@ impl CheeseApp {
     /// name on the left, the buttons look and behave like the windows ones.
     fn title_bar(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, avail: egui::Rect) {
         const BUTTON_W: f32 = 46.0;
-        const LOGO: f32 = 20.0;
+        const LOGO: f32 = 18.0;
+        // in line with the panel titles below
+        const LEFT: f32 = 15.0;
         let color = theme::to_egui;
         let bar = egui::Rect::from_min_size(avail.min, egui::vec2(avail.width(), TITLE_H));
         let mid = bar.center().y;
-        painter.rect_filled(bar, egui::CornerRadius::ZERO, color(theme::BG));
+        painter.rect_filled(bar, egui::CornerRadius::ZERO, color(theme::PANEL));
 
         let mut handle = bar;
         handle.max.x -= BUTTON_W * 2.0;
@@ -325,7 +334,7 @@ impl CheeseApp {
             painter.image(
                 tex.id(),
                 egui::Rect::from_center_size(
-                    egui::pos2(bar.min.x + 10.0 + LOGO / 2.0, mid),
+                    egui::pos2(bar.min.x + LEFT + LOGO / 2.0, mid),
                     egui::vec2(LOGO, LOGO),
                 ),
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
@@ -337,13 +346,15 @@ impl CheeseApp {
         let font = egui::FontId::monospace(15.0);
         let base = egui::Rgba::from(egui::Color32::from_rgb(214, 164, 38));
         let shine = egui::Rgba::from(egui::Color32::from_rgb(255, 232, 150));
-        let mut x = bar.min.x + 10.0 + LOGO + 9.0;
+        let mut x = bar.min.x + LEFT + LOGO + 8.0;
+        // the line leaves room for a descender, which puts the capital too high
+        let text_mid = mid + 1.0;
         // starts left of the name and rests a while after passing it
         let sweep = x - 40.0 + (ui.input(|i| i.time) as f32 * 130.0) % 420.0;
-        for ch in "cheesestrap".chars() {
+        for ch in "Cheesestrap".chars() {
             let k = (1.0 - ((x - sweep) / 36.0).abs()).clamp(0.0, 1.0);
             let r = painter.text(
-                egui::pos2(x, mid),
+                egui::pos2(x, text_mid),
                 egui::Align2::LEFT_CENTER,
                 ch,
                 font.clone(),
@@ -519,41 +530,115 @@ impl eframe::App for CheeseApp {
 
         let painter = ui.painter().clone();
         // Panel-colored backdrop so gaps never look like dark bands.
-        let bg = egui::Color32::from_rgb(42, 28, 14);
+        let bg = rat_to_egui(theme::PANEL);
         painter.rect_filled(avail, egui::CornerRadius::ZERO, bg);
 
         self.title_bar(ui, &painter, avail);
 
         // Grid content below the title bar.
         let origin = egui::pos2(avail.min.x.round(), (avail.min.y + TITLE_H).round());
-        for (idx, cell) in buf.content.iter().enumerate() {
-            let x = (idx % w) as f32;
-            let y = (idx / w) as f32;
-            let min = egui::pos2(
-                (origin.x + x * cell_w).round(),
-                (origin.y + y * cell_h).round(),
+        // the panels, their line runs through the middle of the border cells
+        const ROUND: f32 = 9.0;
+        let middle = |x: u16, y: u16| {
+            egui::pos2(
+                (origin.x + (x as f32 + 0.5) * cell_w).round(),
+                (origin.y + (y as f32 + 0.5) * cell_h).round(),
+            )
+        };
+        for (left, top, right, bottom) in ui::frames(&buf) {
+            let corner = &buf[(left, top)];
+            let rect = egui::Rect::from_min_max(middle(left, top), middle(right, bottom));
+            painter.rect(
+                rect,
+                egui::CornerRadius::same(ROUND as u8),
+                rat_to_egui(corner.bg),
+                egui::Stroke::new(1.0, rat_to_egui(corner.fg)),
+                egui::StrokeKind::Middle,
             );
-            let rect = egui::Rect::from_min_size(min, egui::vec2(cell_w + 1.0, cell_h + 1.0));
-            painter.rect_filled(rect, egui::CornerRadius::ZERO, rat_to_egui(cell.bg));
+            // the line makes room for the title, but not before the curve ends
+            let title = (left..right).rfind(|&x| !ui::is_frame(buf[(x, top)].symbol()));
+            if let Some(last) = title {
+                let gap = egui::Rect::from_min_max(
+                    rect.min + egui::vec2(ROUND, -2.0),
+                    egui::pos2(origin.x + (last + 1) as f32 * cell_w, rect.min.y + 2.0),
+                );
+                painter.rect_filled(gap, egui::CornerRadius::ZERO, rat_to_egui(corner.bg));
+            }
+        }
+        let cells = |x: u16, y: u16, w: u16, h: u16| {
+            let at = |x: u16, y: u16| {
+                egui::pos2(
+                    (origin.x + x as f32 * cell_w).round(),
+                    (origin.y + y as f32 * cell_h).round(),
+                )
+            };
+            egui::Rect::from_min_max(at(x, y), at(x + w, y + h))
+        };
+        let shift = |low: bool| egui::vec2(0.0, if low { (cell_h / 2.0).round() } else { 0.0 });
+        let low = |x: usize, y: usize| buf.content[y * w + x].modifier.contains(ui::LOWERED);
+        // highlights first, the buttons sit on top of them
+        for p in ui::blocks(&buf) {
+            // a bit taller than the text, a full line around it is too much
+            let grow = if p.color == theme::HOVER { 4.0 } else { 3.0 };
+            painter.rect_filled(
+                cells(p.x, p.y, p.w, p.h)
+                    .expand2(egui::vec2(0.0, grow))
+                    .translate(shift(p.low)),
+                egui::CornerRadius::same(7),
+                rat_to_egui(p.color),
+            );
+        }
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let symbol = buf[(x, y)].symbol();
+                let on = symbol == ui::SWITCH_ON;
+                // once per switch, at its first cell
+                if !(on || symbol == ui::SWITCH_OFF) || (x > 0 && buf[(x - 1, y)].symbol() == symbol)
+                {
+                    continue;
+                }
+                let spot = cells(x, y, ui::SWITCH_W as u16, 1)
+                    .translate(shift(low(x as usize, y as usize)));
+                let track = egui::Rect::from_center_size(spot.center(), egui::vec2(28.0, 14.0));
+                let (fill, knob, dx) = if on {
+                    (theme::CHEESE, theme::BG, 7.0)
+                } else {
+                    (theme::BUTTON, theme::DIM, -7.0)
+                };
+                painter.rect_filled(track, egui::CornerRadius::same(7), rat_to_egui(fill));
+                painter.circle_filled(
+                    track.center() + egui::vec2(dx, 0.0),
+                    4.5,
+                    rat_to_egui(knob),
+                );
+            }
         }
         let h = buf.area.height as usize;
         for row in 0..h {
-            let mut job = egui::text::LayoutJob::default();
-            for col in 0..w {
-                let cell = &buf.content[row * w + col];
-                job.append(
-                    cell.symbol(),
-                    0.0,
-                    egui::text::TextFormat {
-                        font_id: font_id.clone(),
-                        color: rat_to_egui(cell.fg),
-                        ..Default::default()
-                    },
-                );
+            // one piece for the line, and one for what hangs lower next to it
+            let mut start = 0;
+            while start < w {
+                let lowered = low(start, row);
+                let end = (start..w).find(|&c| low(c, row) != lowered).unwrap_or(w);
+                let mut job = egui::text::LayoutJob::default();
+                // always from the left edge, or the pieces round to other pixels
+                for (col, cell) in buf.content[row * w..row * w + end].iter().enumerate() {
+                    let blank = col < start || ui::is_painted(cell.symbol());
+                    job.append(
+                        if blank { " " } else { cell.symbol() },
+                        0.0,
+                        egui::text::TextFormat {
+                            font_id: font_id.clone(),
+                            color: rat_to_egui(cell.fg),
+                            ..Default::default()
+                        },
+                    );
+                }
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let pos = egui::pos2(origin.x, (origin.y + row as f32 * cell_h).round());
+                painter.galley(pos + shift(lowered), galley, egui::Color32::WHITE);
+                start = end;
             }
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let pos = egui::pos2(origin.x, (origin.y + row as f32 * cell_h).round());
-            painter.galley(pos, galley, egui::Color32::WHITE);
         }
 
         if let Some(pos) = clicked {
@@ -651,7 +736,7 @@ fn main() -> eframe::Result<()> {
         egui::vec2(785.0, 494.0)
     };
     let mut vp = egui::ViewportBuilder::default()
-        .with_title("cheesestrap")
+        .with_title("Cheesestrap")
         .with_inner_size(size)
         .with_resizable(false)
         .with_maximize_button(false)
@@ -667,7 +752,11 @@ fn main() -> eframe::Result<()> {
     let res = eframe::run_native(
         "cheesestrap",
         options,
-        Box::new(|cc| Ok(Box::new(CheeseApp::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            #[cfg(windows)]
+            round_window(cc);
+            Ok(Box::new(CheeseApp::new(&cc.egui_ctx)))
+        }),
     );
     game::wait_for_game();
     res

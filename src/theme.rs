@@ -11,6 +11,9 @@ pub const CRUST: Color = Color::Rgb(138, 90, 43);
 pub const DIM: Color = Color::Rgb(160, 130, 90);
 pub const GOOD: Color = Color::Rgb(163, 214, 92);
 pub const BAD: Color = Color::Rgb(255, 107, 94);
+/// Behind the row the pointer is on.
+pub const HOVER: Color = Color::Rgb(58, 39, 20);
+pub const BUTTON: Color = Color::Rgb(84, 56, 27);
 pub const SELECT: Color = Color::Rgb(172, 120, 20);
 
 /// Every colour above is `Rgb`, so anything else can only be a default cell

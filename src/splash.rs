@@ -13,12 +13,6 @@ impl CheeseApp {
 
         let painter = ui.painter().clone();
         painter.rect_filled(area, egui::CornerRadius::ZERO, color(theme::BG));
-        painter.rect_stroke(
-            area,
-            egui::CornerRadius::ZERO,
-            egui::Stroke::new(1.0, color(theme::CRUST)),
-            egui::StrokeKind::Inside,
-        );
         if ui
             .interact(area, ui.id().with("drag"), egui::Sense::click_and_drag())
             .drag_started()
@@ -92,7 +86,7 @@ impl CheeseApp {
             } else {
                 (theme::PANEL, theme::CREAM)
             };
-            painter.rect_filled(r, round, color(fill));
+            painter.rect_filled(r, egui::CornerRadius::same(8), color(fill));
             painter.text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// The cheesestrap application on discord.com/developers. Public, not a secret.
+/// The Cheesestrap application on discord.com/developers. Public, not a secret.
 pub const APP_ID: &str = "1587049949118603326";
 
 const LOGO: &str =
@@ -55,7 +55,7 @@ impl Activity {
         });
         if g.icon.is_some() {
             v["assets"]["small_image"] = json!(LOGO);
-            v["assets"]["small_text"] = json!("cheesestrap");
+            v["assets"]["small_text"] = json!("Cheesestrap");
         }
         v
     }

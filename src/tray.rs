@@ -1,7 +1,7 @@
 //! The icon next to the clock while a game runs.
 //!
 //! It is also what keeps the process around once the window has closed, so there
-//! is always something on screen that says cheesestrap is still here and a way
+//! is always something on screen that says Cheesestrap is still here and a way
 //! to turn it off.
 
 use std::cell::RefCell;
@@ -117,7 +117,7 @@ unsafe fn notify(hwnd: HWND, action: u32) {
     data.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as PCWSTR);
     let tip = shared()
         .and_then(|s| game_name(&s))
-        .map_or("cheesestrap".to_string(), |n| format!("cheesestrap - {n}"));
+        .map_or("Cheesestrap".to_string(), |n| format!("Cheesestrap - {n}"));
     // cut on characters, half a surrogate pair would show up as garbage
     let mut len = 0;
     for c in tip.chars() {
@@ -155,7 +155,7 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             let tip = game_name(&shared)
-                .map_or("cheesestrap".to_string(), |n| format!("cheesestrap - {n}"));
+                .map_or("Cheesestrap".to_string(), |n| format!("Cheesestrap - {n}"));
             let stale = TRAY.with_borrow(|t| t.as_ref().is_some_and(|t| t.tip != tip));
             if stale {
                 notify(hwnd, NIM_MODIFY);
@@ -203,9 +203,9 @@ unsafe fn menu(hwnd: HWND) {
     let tick = if discord::enabled() { MF_CHECKED } else { 0 };
     add(tick, CMD_PRESENCE, "discord presence");
     line();
-    add(0, CMD_OPEN, "open cheesestrap");
+    add(0, CMD_OPEN, "open Cheesestrap");
     add(0, CMD_CLOSE_ROBLOX, "close roblox");
-    add(0, CMD_QUIT, "quit cheesestrap");
+    add(0, CMD_QUIT, "quit Cheesestrap");
 
     let mut at = POINT { x: 0, y: 0 };
     GetCursorPos(&mut at);

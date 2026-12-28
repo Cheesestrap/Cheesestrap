@@ -1,4 +1,4 @@
-//! Self update: ask the github releases api whether a newer cheesestrap is
+//! Self update: ask the github releases api whether a newer Cheesestrap is
 //! out, pull its setup exe, and hand the install over to it.
 
 use std::os::windows::process::CommandExt;
@@ -110,7 +110,7 @@ fn is_stamp(version: &str) -> bool {
             .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Pulls the version out of a release title, `cheesestrap 2026-10-08-1415`. The
+/// Pulls the version out of a release title, `Cheesestrap 2026-10-08-1415`. The
 /// tag is always just "release" and the setup has no version in its name.
 fn version_from_title(title: &str) -> Option<String> {
     title
@@ -251,7 +251,7 @@ fn parse_release(release: &serde_json::Value) -> Option<Release> {
 /// roblox download does so the bar behaves identically for both.
 pub fn download(release: &Release, tx: &Sender<WorkerMsg>) -> Result<PathBuf, String> {
     tx.send(WorkerMsg::Log(format!(
-        "downloading cheesestrap {} ({} MB)...",
+        "downloading Cheesestrap {} ({} MB)...",
         release.version,
         release.size / 1_048_576
     )))
@@ -388,11 +388,11 @@ mod tests {
                 ],
             })
         };
-        let rel = parse_release(&release("cheesestrap 2026-10-08-1415", SETUP)).unwrap();
+        let rel = parse_release(&release("Cheesestrap 2026-10-08-1415", SETUP)).unwrap();
         assert_eq!(rel.version, "2026-10-08-1415");
         assert_eq!(rel.asset_url, "https://x/s");
-        assert!(parse_release(&release("cheesestrap", SETUP)).is_none());
-        assert!(parse_release(&release("cheesestrap 1.0.10", SETUP)).is_none());
-        assert!(parse_release(&release("cheesestrap 2026-10-08-1415", "a.exe")).is_none());
+        assert!(parse_release(&release("Cheesestrap", SETUP)).is_none());
+        assert!(parse_release(&release("Cheesestrap 1.0.10", SETUP)).is_none());
+        assert!(parse_release(&release("Cheesestrap 2026-10-08-1415", "a.exe")).is_none());
     }
 }

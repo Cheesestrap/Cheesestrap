@@ -175,7 +175,7 @@ fn lock_clients(tx: &Sender<WorkerMsg>) -> Result<fs::File, String> {
                 if !told {
                     told = true;
                     let _ = tx.send(WorkerMsg::Log(
-                        "another cheesestrap is installing, waiting for it...".to_string(),
+                        "another Cheesestrap is installing, waiting for it...".to_string(),
                     ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));

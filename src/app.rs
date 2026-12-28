@@ -128,7 +128,7 @@ pub struct App {
     pub log: Vec<String>,
     pub busy: bool,
     pub ctx_close_requested: bool,
-    /// A newer cheesestrap on github, waiting for a decision.
+    /// A newer Cheesestrap on github, waiting for a decision.
     pub update: Option<crate::update::Release>,
     /// Set once the user said yes, drives the updating overlay.
     pub updating: bool,
@@ -180,7 +180,7 @@ impl App {
             player: Versions::default(),
             studio: Versions::default(),
             log: vec![
-                "welcome to cheesestrap.".to_string(),
+                "welcome to Cheesestrap.".to_string(),
                 App::webview2_summary(),
             ],
             busy: false,
@@ -226,6 +226,24 @@ impl App {
     pub fn refresh_flags(&mut self) {
         self.can_uninstall = roblox::anything_installed();
         self.webview_ok = matches!(roblox::webview2_state(), roblox::Webview2State::Ok(_));
+    }
+
+    pub fn press_setting(&mut self, setting: crate::ui::Setting) {
+        use crate::ui::Setting;
+        match setting {
+            Setting::Discord => crate::discord::set_enabled(!crate::discord::enabled()),
+            Setting::Logs => {
+                self.logs_to_file = !self.logs_to_file;
+                if self.logs_to_file {
+                    self.push_log("file logging on. check the logs folder next to the app.");
+                }
+            }
+            Setting::Hints => self.show_hints = !self.show_hints,
+            Setting::Update => return self.check_update(),
+            Setting::Webview => return self.repair_webview2(),
+            Setting::Uninstall => return self.uninstall_roblox(),
+        }
+        self.save();
     }
 
     /// Whether the next press on uninstall really does it.
@@ -346,7 +364,7 @@ impl App {
         self.checked_at = Some(std::time::Instant::now());
         if !crate::update::can_self_update() {
             self.check_note = "only for installed copies";
-            self.push_log("not an installed copy, skipping the cheesestrap update check.");
+            self.push_log("not an installed copy, skipping the Cheesestrap update check.");
             return;
         }
         self.checking = true;
@@ -382,7 +400,7 @@ impl App {
 
     fn offer_update(&mut self, rel: crate::update::Release) {
         self.push_log(format!(
-            "cheesestrap {} is available, you have {}.",
+            "Cheesestrap {} is available, you have {}.",
             crate::update::pretty(&rel.version),
             crate::update::pretty(crate::update::current())
         ));
@@ -401,7 +419,7 @@ impl App {
         crate::game::stop_waiting();
         self.update_pct = 0;
         self.push_log(format!(
-            "updating to cheesestrap {}...",
+            "updating to Cheesestrap {}...",
             release.version
         ));
         let tx = self.tx.clone();
@@ -674,7 +692,7 @@ impl App {
                         }
                         Ok(None) => {
                             self.check_note = "up to date";
-                            self.push_log("cheesestrap is up to date.");
+                            self.push_log("Cheesestrap is up to date.");
                         }
                         Err(e) => {
                             self.check_note = "failed, see the log";

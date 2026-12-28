@@ -23,7 +23,7 @@ there is no console and no terminal window behind it.
 ## Install
 
 Grab the setup from the [latest release](https://github.com/nenquen/cheesestrap/releases/latest)
-and run it. Start cheesestrap once after that, it registers itself for the
+and run it. Start Cheesestrap once after that, it registers itself for the
 website play button.
 
 ## Build
@@ -74,15 +74,15 @@ program files.
 ## Studio
 
 The studio page installs, updates and opens Roblox Studio the same way as the
-player. From the first install on cheesestrap also opens the edit button on the
+player. From the first install on Cheesestrap also opens the edit button on the
 website and `.rbxl` and `.rbxlx` files, until then those stay with whatever
 opened them before. The first download is around 600 MB.
 
-Roblox and studio run as the normal user, only cheesestrap itself is elevated.
+Roblox and studio run as the normal user, only Cheesestrap itself is elevated.
 
 ## Discord and the tray icon
 
-While roblox runs, cheesestrap stays next to the clock, reads which game was
+While roblox runs, Cheesestrap stays next to the clock, reads which game was
 joined from the roblox log and shows it on discord. Both go away together with
 roblox. The discord presence can be switched off in the settings or from the
 tray icon. The discord application id is `APP_ID` in `src/discord.rs`.

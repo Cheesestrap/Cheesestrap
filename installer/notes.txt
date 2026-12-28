@@ -1,13 +1,13 @@
-cheesestrap, a small roblox client bootstrapper.
+Cheesestrap, a small roblox client bootstrapper.
 
 no official installer, the client is downloaded into our own clients/ folder
 and updated before every launch.
 
 this build:
 
-- discord rich presence shows up again. it often read the log of the roblox
-  crash handler instead of the one from the game
-- the setup is just Cheesestrap-Setup.exe now
-- no more separate start menu entry for studio, it opens from its own page
+- new look: round corners, no outline, calmer colours
+- the settings page is redone, with switches and more room
+- the launch box is gone, its buttons sit next to the version now
+- it is spelled Cheesestrap everywhere
 
 built with claude, https://claude.com/claude-code

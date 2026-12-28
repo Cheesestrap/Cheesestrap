@@ -38,7 +38,7 @@ jobs:
           if ($v -notmatch '^\d{4}-\d{2}-\d{2}-\d{4}$') { throw "bad version stamp: $v" }
           "CHEESESTRAP_VERSION=$v" >> $env:GITHUB_ENV
           "version=$v"                   >> $env:GITHUB_OUTPUT
-          "title=cheesestrap $v"         >> $env:GITHUB_OUTPUT
+          "title=Cheesestrap $v"         >> $env:GITHUB_OUTPUT
           Write-Output "shipping $v"
 
       - name: Cache cargo

@@ -1,6 +1,6 @@
 ; Cheesestrap installer. Build with: iscc installer\Cheesestrap.iss
 
-#define MyAppName "cheesestrap"
+#define MyAppName "Cheesestrap"
 #define MyAppExe "Cheesestrap.exe"
 
 ; The version is the minute the build started, stamped by
@@ -23,13 +23,13 @@ OutputBaseFilename=Cheesestrap-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; The self update runs this over the top of a live cheesestrap, so let the
+; The self update runs this over the top of a live Cheesestrap, so let the
 ; installer close us instead of failing on a locked exe.
 CloseApplications=yes
 RestartApplications=no
 WizardImageFile=wizard.bmp
 WizardSmallImageFile=wizard-small.bmp
-UninstallDisplayName=cheesestrap
+UninstallDisplayName=Cheesestrap
 UninstallDisplayIcon={app}\{#MyAppExe}
 AppPublisherURL=https://github.com/nenquen/cheesestrap
 SetupIconFile=..\assets\icon.ico
@@ -39,10 +39,13 @@ DisableProgramGroupPage=yes
 Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\cheesestrap"; Filename: "{app}\{#MyAppExe}"
+Name: "{autoprograms}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\Cheesestrap"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [InstallDelete]
+; the entry used to be spelled in lower case, and windows keeps the old spelling
+; when a file is only written over
+Type: files; Name: "{autoprograms}\cheesestrap.lnk"
 ; 2026-12-28-1051 and -1109 added a second entry for studio, it has its own page
 Type: files; Name: "{autoprograms}\cheesestrap studio.lnk"
 
@@ -61,7 +64,7 @@ Name: desktopicon; Description: "Create a &desktop icon"; Flags: unchecked
 ; The self update runs this silently, and skipifsilent would have swallowed
 ; the relaunch, so the app would stay closed after updating. No runas verb
 ; either, the installer is already elevated and it would only add a prompt.
-Filename: "{app}\{#MyAppExe}"; Description: "Launch cheesestrap"; Flags: nowait runascurrentuser
+Filename: "{app}\{#MyAppExe}"; Description: "Launch Cheesestrap"; Flags: nowait runascurrentuser
 
 [Code]
 procedure ForgetPlaceType(const Ext: String);
@@ -91,7 +94,7 @@ begin
     SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
-{ After a game was started cheesestrap stays around without a window for the
+{ After a game was started Cheesestrap stays around without a window for the
   discord presence. Nothing would close that one, and its exe would be locked. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
