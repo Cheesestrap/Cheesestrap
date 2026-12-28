@@ -21,9 +21,9 @@ pub fn client() -> &'static reqwest::blocking::Client {
     C.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .user_agent(user_agent())
-            // a total timeout would cut off the multi hundred megabyte roblox
-            // download on a slow line, but a connect timeout only covers the
-            // part that can hang forever on a bad network
+            // the default of 30 seconds stays on top of this. it counts for each
+            // read and not for a whole download, so a slow line is fine and a
+            // dead one is noticed
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
             .expect("http client")
@@ -34,13 +34,37 @@ pub fn client() -> &'static reqwest::blocking::Client {
 /// so several packages can share one bar. Progress is throttled to whole
 /// percent steps, a per chunk message would flood the channel on a fast
 /// connection and the ui cannot use that many anyway.
+///
+/// `expect` is how big the file has to be, zero means nobody told us. A file
+/// that is cut short does not stay behind.
 pub fn download_to(
     url: &str,
     dest: &Path,
     tx: &Sender<WorkerMsg>,
     base: u64,
     total: u64,
+    expect: u64,
 ) -> Result<(), String> {
+    let res = stream(url, dest, tx, base, total).and_then(|got| {
+        if got == 0 || (expect > 0 && got != expect) {
+            return Err(format!("download was {got} bytes, expected {expect}."));
+        }
+        Ok(())
+    });
+    if res.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    res
+}
+
+/// The copy loop of [`download_to`], returns how much came in.
+fn stream(
+    url: &str,
+    dest: &Path,
+    tx: &Sender<WorkerMsg>,
+    base: u64,
+    total: u64,
+) -> Result<u64, String> {
     let mut res = client()
         .get(url)
         .send()
@@ -72,29 +96,5 @@ pub fn download_to(
             total,
         });
     }
-    Ok(())
-}
-
-/// Same as [`download_to`] but refuses to hand back a short file.
-///
-/// A transfer that dies halfway still returns success from the read loop, and
-/// running a truncated setup is worse than not updating at all. `expect` is the
-/// size github advertised, zero means it did not tell us.
-pub fn download_to_checked(
-    url: &str,
-    dest: &Path,
-    tx: &Sender<WorkerMsg>,
-    expect: u64,
-) -> Result<(), String> {
-    if let Err(e) = download_to(url, dest, tx, 0, expect) {
-        // a half written setup in temp is junk nobody will ever use
-        let _ = fs::remove_file(dest);
-        return Err(e);
-    }
-    let got = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    if got == 0 || (expect > 0 && got != expect) {
-        let _ = fs::remove_file(dest);
-        return Err(format!("download was {got} bytes, expected {expect}."));
-    }
-    Ok(())
+    Ok(done)
 }

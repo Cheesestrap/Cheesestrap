@@ -133,7 +133,9 @@ jobs:
             gh release upload $env:TAG $info --clobber
             if ($LASTEXITCODE -ne 0) { throw "version.txt upload failed" }
             gh release edit $env:TAG --title $env:TITLE --notes $env:NOTES --latest
+            if ($LASTEXITCODE -ne 0) { throw "release edit failed" }
           } else {
             gh release create $env:TAG $exe $info --title $env:TITLE --notes $env:NOTES --latest
+            if ($LASTEXITCODE -ne 0) { throw "release create failed" }
           }
           gh release view $env:TAG --json tagName,name,assets --jq '.'

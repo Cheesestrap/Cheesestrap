@@ -73,13 +73,13 @@ fn button(text: &str, ink: ratatui::style::Color, fill: ratatui::style::Color) -
 /// Log lines are coloured by how they start, which is enough to tell progress
 /// from a result without tagging every call site.
 fn log_style(line: &str) -> Style {
-    if line.contains("fail") {
+    if line.contains("fail") || line.contains("runtime: broken") {
         Style::default().fg(BAD)
     } else if line.starts_with("download") || line.starts_with("installing") {
         Style::default().fg(MELT)
     } else if line.starts_with("ready")
-        || line.starts_with("roblox launched")
-        || line.starts_with("webview2")
+        || line.contains(" launched.")
+        || (line.starts_with("webview2") && !line.contains("not installed"))
     {
         Style::default().fg(GOOD)
     } else if line.starts_with("version")
@@ -96,7 +96,7 @@ fn log_style(line: &str) -> Style {
 fn status_lines(app: &App) -> Vec<Line<'_>> {
     let v = app.versions(app.page());
     let installed = v.installed.as_deref().unwrap_or("none");
-    let latest = v.latest.as_deref().unwrap_or("...");
+    let latest = v.latest.as_deref().unwrap_or(if app.busy { "..." } else { "unknown" });
     vec![
         Line::from(vec![
             Span::styled("Cheesestrap: ", Style::default().fg(DIM)),
@@ -221,7 +221,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hot: &mut Vec<HotZone>) {
         return;
     }
 
-    if app.using_keyboard && !app.editing_args && app.show_hints {
+    if app.using_keyboard && app.show_hints {
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(0), Constraint::Length(1)])
@@ -231,7 +231,7 @@ pub fn draw(f: &mut Frame, app: &mut App, hot: &mut Vec<HotZone>) {
 
         f.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
-                "  tab: panel   up/down: move   enter: go   esc: back   s: settings   q: quit",
+                "  tab: panel   arrows: move   enter: go   esc: back   s: settings   q: quit",
                 Style::default().fg(DIM),
             )])),
             rows[1],

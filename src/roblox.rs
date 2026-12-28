@@ -56,9 +56,10 @@ pub fn latest_installed(product: Product) -> Option<String> {
 
 /// AppSettings.xml is written last, so without it the download was cut short.
 pub fn client_ok(product: Product, guid: &str) -> bool {
-    let Some(dir) = clients_dir().map(|d| d.join(guid)) else {
-        return false;
-    };
+    clients_dir().is_some_and(|d| is_complete(product, &d.join(guid)))
+}
+
+fn is_complete(product: Product, dir: &Path) -> bool {
     dir.join(product.exe()).exists()
         && dir.join("content").exists()
         && dir.join("AppSettings.xml").exists()
@@ -154,6 +155,51 @@ fn package_subdir(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Where an installer goes before it runs as admin. Only admins can write to our
+/// folder, in the temp folder any program could swap the file at the last moment.
+pub fn installer_path(name: &str) -> Result<PathBuf, String> {
+    let dir = clients_dir().ok_or("no app folder")?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(name))
+}
+
+/// Deletes the builds `keep` has replaced, and what cut off installs left. They
+/// are never used again and each one is several hundred megabytes. Only call it
+/// with the clients folder locked.
+fn delete_old_clients(clients: &Path, product: Product, keep: &str) -> usize {
+    const TRASH: &str = "old-";
+    let other = match product {
+        Product::Player => Product::Studio,
+        Product::Studio => Product::Player,
+    };
+    let Ok(entries) = fs::read_dir(clients) else {
+        return 0;
+    };
+    let mut n = 0;
+    for dir in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let Some(name) = dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let trash = if name.starts_with(TRASH) {
+            dir.clone()
+        } else if name.starts_with("version-") && name != keep && !is_complete(other, &dir) {
+            // windows refuses this while something in there is running, so a
+            // game that is still open keeps all of its files
+            let trash = clients.join(format!("{TRASH}{name}"));
+            if fs::rename(&dir, &trash).is_err() {
+                continue;
+            }
+            trash
+        } else {
+            continue;
+        };
+        if fs::remove_dir_all(trash).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Holds the clients folder for one install at a time. A second play click on
 /// the website starts a second process, which would otherwise wipe the folder the
 /// first one is still filling. Released when the file is dropped.
@@ -203,7 +249,8 @@ pub fn download_client(
         return Err("empty package manifest".to_string());
     }
     let total: u64 = pkgs.iter().map(|p| p.packed).sum();
-    let dir = clients_dir().ok_or("no local app data")?.join(guid);
+    let clients = clients_dir().ok_or("no app folder")?;
+    let dir = clients.join(guid);
     if dir.exists() {
         let _ = fs::remove_dir_all(&dir);
     }
@@ -211,6 +258,11 @@ pub fn download_client(
     let res = download_all(guid, &pkgs, total, &dir, tx);
     if res.is_err() {
         let _ = fs::remove_dir_all(&dir);
+    } else {
+        let n = delete_old_clients(&clients, product, guid);
+        if n > 0 {
+            let _ = tx.send(WorkerMsg::Log(format!("deleted {n} old version(s).")));
+        }
     }
     res
 }
@@ -219,7 +271,7 @@ fn download_all(
     guid: &str,
     pkgs: &[Package],
     total: u64,
-    dir: &PathBuf,
+    dir: &Path,
     tx: &Sender<WorkerMsg>,
 ) -> Result<(), String> {
     let mut base: u64 = 0;
@@ -232,11 +284,29 @@ fn download_all(
         )));
         let url = format!("{SETUP_CDN}/{guid}-{}", pkg.name);
         let tmp = std::env::temp_dir().join(format!("cheesestrap-{}.zip", pkg.name));
-        crate::net::download_to(&url, &tmp, tx, base, total)?;
+        let mut tries = 1;
+        while let Err(e) =
+            crate::net::download_to(&url, &tmp, tx, base, total, pkg.packed)
+        {
+            // one hiccup should not throw away everything that is already there
+            if tries == 3 {
+                return Err(format!("{}: {e}", pkg.name));
+            }
+            tries += 1;
+            let _ = tx.send(WorkerMsg::Log(format!("{} was cut off, trying again...", pkg.name)));
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         let file = fs::File::open(&tmp).map_err(|e| e.to_string())?;
         let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         match package_subdir(&pkg.name) {
-            Some("") | None => {
+            // new ones go to the top until they are in the list, but say so
+            sub @ (Some("") | None) => {
+                if sub.is_none() {
+                    let _ = tx.send(WorkerMsg::Log(format!(
+                        "{} is new, roblox may miss some files.",
+                        pkg.name
+                    )));
+                }
                 archive.extract(dir).map_err(|e| e.to_string())?;
             }
             Some(sub) => {
@@ -265,6 +335,13 @@ const ROBLOX_PROCESSES: [&str; 5] = [
 /// rest, a half done uninstall that quits early is worse than one that says
 /// what it could not get.
 pub fn uninstall() -> Vec<String> {
+    // it may hold unsaved work, so that one is never closed for the user
+    if crate::spawn::is_any_running(Product::Studio.exe()) {
+        return vec![
+            "uninstall failed: roblox studio is open. save your work and close it first."
+                .to_string(),
+        ];
+    }
     let mut done: Vec<String> = Vec::new();
     let mut kill = Command::new("taskkill");
     kill.arg("/F").creation_flags(CREATE_NO_WINDOW);
@@ -334,7 +411,17 @@ fn remove_dir_patiently(dir: &Path) -> std::io::Result<()> {
 /// theirs, and those are not ours to delete.
 fn is_official_name(name: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
-    n == "roblox" || n.starts_with("roblox player") || n.starts_with("roblox studio")
+    // the official entries read `Roblox Player for <user>`
+    ["roblox", "roblox player", "roblox studio"]
+        .iter()
+        .any(|o| n.strip_prefix(o).is_some_and(|rest| rest.is_empty() || rest.starts_with(" for ")))
+}
+
+/// The same for link and file classes, `roblox-player` or `Roblox.Place`.
+fn is_official_class(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.strip_prefix("roblox")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.']))
 }
 
 fn delete_roblox_registry() -> usize {
@@ -351,7 +438,7 @@ fn delete_roblox_registry() -> usize {
         let names: Vec<String> = classes
             .enum_keys()
             .filter_map(|r| r.ok())
-            .filter(|k| k.to_ascii_lowercase().starts_with("roblox"))
+            .filter(|k| is_official_class(k))
             .collect();
         for k in names {
             if hkcu
@@ -583,29 +670,13 @@ pub fn install_webview2_runtime(tx: &Sender<WorkerMsg>) -> Result<Vec<String>, S
     ))
     .ok();
 
-    let tmp = std::env::temp_dir().join("cheesestrap-webview2-runtime.exe");
-    let bytes = crate::net::client()
-        .get(WV2_BOOTSTRAP)
-        .send()
-        .map_err(|e| format!("could not reach microsoft: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("download failed: {e}"))?
-        .bytes()
-        .map_err(|e| format!("download failed: {e}"))?;
-    fs::write(&tmp, &bytes).map_err(|e| format!("could not write the installer: {e}"))?;
+    let setup = installer_path("webview2-runtime.exe")?;
+    crate::net::download_to(WV2_BOOTSTRAP, &setup, tx, 0, 0, 0)?;
+    tx.send(WorkerMsg::Log("running the installer...".to_string())).ok();
 
-    tx.send(WorkerMsg::Log(format!(
-        "running the installer ({} MB)...",
-        bytes.len() / 1_048_576
-    )))
-    .ok();
-
-    // --silent hides the UI, --system-level puts the runtime in for everyone
-    let out = Command::new(&tmp)
-        .args(["/silent", "/install"])
-        .output()
-        .map_err(|e| format!("could not start the installer: {e}"))?;
-    let _ = fs::remove_file(&tmp);
+    let out = Command::new(&setup).args(["/silent", "/install"]).output();
+    let _ = fs::remove_file(&setup);
+    let out = out.map_err(|e| format!("could not start the installer: {e}"))?;
 
     let log = String::from_utf8_lossy(&out.stdout).to_string();
     let mut lines: Vec<String> = log
@@ -617,24 +688,12 @@ pub fn install_webview2_runtime(tx: &Sender<WorkerMsg>) -> Result<Vec<String>, S
     if !out.status.success() {
         lines.push(format!("installer exited with {}", out.status));
     }
-    match webview2_state() {
-        Webview2State::Ok(v) => {
-            let msg = if v.is_empty() {
-                "webview2 runtime installed.".to_string()
-            } else {
-                format!("webview2 runtime installed, version {v}.")
-            };
-            tx.send(WorkerMsg::Log(msg.clone())).ok();
-            lines.push(msg);
-            Ok(lines)
-        }
-        _ => {
-            // the bootstrapper may have handed off to an msiexec that outlived
-            // us, so say so instead of claiming a hard failure
-            lines.push("installer finished, runtime still not detected yet.".to_string());
-            Ok(lines)
-        }
+    if !matches!(webview2_state(), Webview2State::Ok(_)) {
+        // the bootstrapper may have handed off to an msiexec that outlived us,
+        // so say so instead of claiming a hard failure
+        lines.push("installer finished, runtime still not detected yet.".to_string());
     }
+    Ok(lines)
 }
 
 /// Whether uninstall has anything to do, our own clients or the official ones.
@@ -659,11 +718,11 @@ pub fn ensure_loader_dll(guid: &str, tx: &Sender<WorkerMsg>) -> Result<(), Strin
         return Ok(());
     };
     let _ = tx.send(WorkerMsg::Log("fetching webview2 loader...".to_string()));
-    let dir = clients_dir().ok_or("no local app data")?.join(guid);
+    let dir = clients_dir().ok_or("no app folder")?.join(guid);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let url = format!("{SETUP_CDN}/{guid}-{}", pkg.name);
     let tmp = std::env::temp_dir().join("cheesestrap-webview2dll.zip");
-    crate::net::download_to(&url, &tmp, tx, 0, pkg.packed)?;
+    crate::net::download_to(&url, &tmp, tx, 0, pkg.packed, pkg.packed)?;
     let file = fs::File::open(&tmp).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     archive.extract(&dir).map_err(|e| e.to_string())?;
@@ -756,9 +815,53 @@ mod tests {
     fn uninstall_leaves_other_tools_alone() {
         assert!(is_official_name("Roblox Player"));
         assert!(is_official_name("Roblox Studio for someone"));
+        assert!(!is_official_name("Roblox Studio Mod Manager"));
+        assert!(!is_official_name("Roblox Player Tools"));
+        for ours in ["roblox", "roblox-player", "Roblox.Place"] {
+            assert!(is_official_class(ours));
+        }
+        assert!(!is_official_class("RobloxAccountManager"));
         assert!(is_official_name("roblox"));
         assert!(!is_official_name("Roblox Account Manager"));
         assert!(!is_official_name("my roblox notes"));
+    }
+
+    #[test]
+    fn only_replaced_clients_are_deleted() {
+        let root = std::env::temp_dir().join(format!("cheesestrap-old-{}", std::process::id()));
+        let client = |name: &str, product: Product, whole: bool| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("content")).unwrap();
+            fs::write(dir.join(product.exe()), "").unwrap();
+            if whole {
+                fs::write(dir.join("AppSettings.xml"), "").unwrap();
+            }
+        };
+        client("version-new", Product::Player, true);
+        client("version-old", Product::Player, true);
+        client("version-busy", Product::Player, true);
+        client("version-studio", Product::Studio, true);
+        client("version-half", Product::Studio, false);
+        client("old-version-x", Product::Player, true);
+        client("something else", Product::Player, true);
+        fs::write(root.join("install.lock"), "").unwrap();
+        // what a running game does to its files
+        let busy = root.join("version-busy").join(Product::Player.exe());
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&busy).unwrap();
+
+        assert_eq!(delete_old_clients(&root, Product::Player, "version-new"), 3);
+        let mut left: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["install.lock", "something else", "version-busy", "version-new", "version-studio"]
+        );
+        assert!(root.join("version-busy").join("AppSettings.xml").exists());
+        drop(held);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

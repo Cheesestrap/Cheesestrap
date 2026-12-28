@@ -47,7 +47,7 @@ pub struct Release {
     pub asset_url: String,
     pub size: u64,
     /// lowercase hex, checked before the setup is allowed to run
-    pub sha256: Option<String>,
+    pub sha256: String,
 }
 
 /// Compares the number groups, so `2026-10-08-1415` beats `2026-10-07-0900`
@@ -148,7 +148,7 @@ fn parse_version_txt(text: &str) -> Option<Release> {
         asset_url: format!("{DOWNLOADS}/{asset_name}"),
         asset_name,
         size: get("size")?.parse().ok()?,
-        sha256: Some(get("sha256").and_then(|h| clean_sha256(&h))?),
+        sha256: get("sha256").and_then(|h| clean_sha256(&h))?,
     })
 }
 
@@ -243,30 +243,31 @@ fn parse_release(release: &serde_json::Value) -> Option<Release> {
         sha256: pick["digest"]
             .as_str()
             .and_then(|d| d.strip_prefix("sha256:"))
-            .and_then(clean_sha256),
+            .and_then(clean_sha256)?,
     })
 }
 
-/// Streams the asset to the temp folder, reporting progress the same way the
+/// Streams the setup into our own folder, reporting progress the same way the
 /// roblox download does so the bar behaves identically for both.
+///
+/// Not the temp folder: the setup runs as admin, and there any program could
+/// swap it after the checksum was looked at.
 pub fn download(release: &Release, tx: &Sender<WorkerMsg>) -> Result<PathBuf, String> {
     tx.send(WorkerMsg::Log(format!(
         "downloading Cheesestrap {} ({} MB)...",
-        release.version,
+        pretty(&release.version),
         release.size / 1_048_576
     )))
     .ok();
 
-    let tmp = std::env::temp_dir().join(&release.asset_name);
-    crate::net::download_to_checked(&release.asset_url, &tmp, tx, release.size)?;
-    if let Some(want) = &release.sha256 {
-        let got = file_sha256(&tmp)?;
-        if &got != want {
-            let _ = std::fs::remove_file(&tmp);
-            return Err("the setup does not match its checksum.".to_string());
-        }
+    let setup = crate::roblox::installer_path(&release.asset_name)?;
+    let size = release.size;
+    crate::net::download_to(&release.asset_url, &setup, tx, 0, size, size)?;
+    if file_sha256(&setup)? != release.sha256 {
+        let _ = std::fs::remove_file(&setup);
+        return Err("the setup does not match its checksum.".to_string());
     }
-    Ok(tmp)
+    Ok(setup)
 }
 
 fn file_sha256(path: &Path) -> Result<String, String> {
@@ -352,7 +353,7 @@ mod tests {
         let rel = parse_version_txt(&good).unwrap();
         assert_eq!(rel.version, "2026-10-08-1415");
         assert_eq!(rel.size, 42);
-        assert_eq!(rel.sha256, Some("ab".repeat(32)));
+        assert_eq!(rel.sha256, "ab".repeat(32));
         assert!(rel.asset_url.ends_with("/release/Cheesestrap-Setup.exe"));
 
         // no hash, not a version, a path, a github error page
@@ -374,6 +375,7 @@ mod tests {
 
     #[test]
     fn a_release_is_read_from_the_api() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
         let release = |title: &str, file: &str| {
             serde_json::json!({
                 "name": title,
@@ -384,13 +386,17 @@ mod tests {
                         "name": "Cheesestrap-Setup-2026-10-08-1415-x64.exe",
                         "browser_download_url": "https://x/old",
                     },
-                    { "name": file, "browser_download_url": "https://x/s", "size": 7 },
+                    { "name": file, "browser_download_url": "https://x/s", "size": 7, "digest": digest },
                 ],
             })
         };
         let rel = parse_release(&release("Cheesestrap 2026-10-08-1415", SETUP)).unwrap();
         assert_eq!(rel.version, "2026-10-08-1415");
         assert_eq!(rel.asset_url, "https://x/s");
+        // without a checksum there is nothing to check the setup against
+        let mut bare = release("Cheesestrap 2026-10-08-1415", SETUP);
+        bare["assets"][2]["digest"] = serde_json::Value::Null;
+        assert!(parse_release(&bare).is_none());
         assert!(parse_release(&release("Cheesestrap", SETUP)).is_none());
         assert!(parse_release(&release("Cheesestrap 1.0.10", SETUP)).is_none());
         assert!(parse_release(&release("Cheesestrap 2026-10-08-1415", "a.exe")).is_none());

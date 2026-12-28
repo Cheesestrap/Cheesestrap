@@ -63,7 +63,8 @@ settings and the website handler along with the app.
 
 Everything lives next to the exe, so under `C:\Program Files\Cheesestrap`:
 
-- `clients/` downloaded roblox builds, one folder per version guid
+- `clients/` downloaded roblox builds, one folder per version guid. An update
+  deletes the build it replaces
 - `logs/` log files, only written when the setting is on
 - `settings.json`
 

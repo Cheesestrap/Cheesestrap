@@ -203,24 +203,34 @@ pub fn wide(text: &str) -> Vec<u16> {
 
 /// Looks a process up by id and name in a snapshot, without opening it.
 pub fn is_running(pid: u32, exe: &str) -> bool {
+    // cannot tell, and a wrong "gone" would do more harm
+    find_process(|id, name| id == pid && name.eq_ignore_ascii_case(exe)).unwrap_or(true)
+}
+
+/// Whether any process goes by that name.
+pub fn is_any_running(exe: &str) -> bool {
+    find_process(|_, name| name.eq_ignore_ascii_case(exe)).unwrap_or(false)
+}
+
+/// `None` when windows does not hand out the list.
+fn find_process(wanted: impl Fn(u32, &str) -> bool) -> Option<bool> {
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap.is_null() || snap as isize == -1 {
-            // cannot tell, and a wrong "gone" would do more harm
-            return true;
+            return None;
         }
         let snap = Owned(snap);
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snap.0, &mut entry);
         while more != 0 {
-            if entry.th32ProcessID == pid {
-                let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-                return String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(exe);
+            let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            if wanted(entry.th32ProcessID, &String::from_utf16_lossy(&entry.szExeFile[..end])) {
+                return Some(true);
             }
             more = Process32NextW(snap.0, &mut entry);
         }
-        false
+        Some(false)
     }
 }
 
@@ -283,5 +293,7 @@ mod tests {
         let name = me.file_name().unwrap().to_str().unwrap();
         assert!(is_running(std::process::id(), name));
         assert!(!is_running(std::process::id(), "RobloxPlayerBeta.exe"));
+        assert!(is_any_running(&name.to_uppercase()));
+        assert!(!is_any_running("no such program.exe"));
     }
 }

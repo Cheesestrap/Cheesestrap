@@ -71,7 +71,10 @@ impl CheeseApp {
             app.launching = true;
             app.launching_what = r.product();
         }
-        app.refresh_versions();
+        // a launch looks its version up itself, asking twice only holds it up
+        if app.request.is_none() {
+            app.refresh_versions();
+        }
         app.check_update();
         let backend = TestBackend::new(COLS, ROWS);
         let term = Terminal::new(backend).expect("test backend");
@@ -104,17 +107,6 @@ impl CheeseApp {
             }
             return;
         }
-        if self.app.editing_args {
-            match code {
-                KeyCode::Esc | KeyCode::Enter => self.app.editing_args = false,
-                KeyCode::Backspace => {
-                    self.app.extra_args.pop();
-                }
-                KeyCode::Char(c) => self.app.extra_args.push(c),
-                _ => {}
-            }
-            return;
-        }
         if matches!(code, KeyCode::Tab) {
             self.app.focus = match self.app.focus {
                 Focus::Menu => Focus::Content,
@@ -126,18 +118,24 @@ impl CheeseApp {
             self.app.focus = Focus::Menu;
             return;
         }
+        // these two work everywhere, the hints at the bottom say so
+        match code {
+            KeyCode::Char('q') => {
+                self.app.ctx_close_requested = true;
+                return;
+            }
+            KeyCode::Char('s') => {
+                self.app.menu_idx = 2;
+                self.app.focus = Focus::Content;
+                return;
+            }
+            _ => {}
+        }
         let mut activate = false;
         {
             let app = &mut self.app;
             match app.focus {
                 Focus::Menu => match code {
-                    KeyCode::Char('q') => {
-                        app.ctx_close_requested = true;
-                    }
-                    KeyCode::Char('s') => {
-                        app.menu_idx = 2;
-                        app.focus = Focus::Content;
-                    }
                     KeyCode::Up => app.menu_idx = app.menu_idx.saturating_sub(1),
                     KeyCode::Down => app.menu_idx = (app.menu_idx + 1).min(3),
                     KeyCode::Enter => match app.menu_idx {
@@ -163,11 +161,10 @@ impl CheeseApp {
                         }
                     } else {
                         match code {
-                            KeyCode::Up => {
-                                app.action_idx = app.action_idx.saturating_sub(1)
-                            }
-                            KeyCode::Down => app.action_idx = (app.action_idx + 1).min(1),
-                            KeyCode::Enter => activate = true,
+                            // the two buttons sit next to each other
+                            KeyCode::Up | KeyCode::Left => app.action_idx = 0,
+                            KeyCode::Down | KeyCode::Right => app.action_idx = 1,
+                            KeyCode::Enter | KeyCode::Char(' ') => activate = true,
                             _ => {}
                         }
                     }
@@ -479,8 +476,6 @@ impl eframe::App for CheeseApp {
 
         self.app.drain();
         self.app.check_update_if_due();
-        // not gated on a known latest version: if that lookup failed the launch
-        // retries it and reports the error instead of silently waiting forever
         if !self.app.busy {
             if let Some(request) = self.app.request.take() {
                 self.app.push_log("launch request detected.");
@@ -652,13 +647,12 @@ impl eframe::App for CheeseApp {
         // The updating box gets the real app logo. The tui can only paint text
         // rows, so the image has to go in here, over the space the popup left.
         if self.app.updating {
-            if let Some((nx, ny, nw, _nh)) = self.app.notice_rect {
+            if let Some((nx, ny, _, _)) = self.app.notice_rect {
                 let size = 16.0;
                 let c = egui::pos2(
                     origin.x + (nx as f32 + 3.0) * cell_w,
                     origin.y + (ny as f32 + 2.0) * cell_h,
                 );
-                let _ = nw;
                 if let Some(tex) = &self.logo {
                     painter.image(
                         tex.id(),

@@ -297,7 +297,9 @@ fn game_info(universe: u64, with_icon: bool) -> Option<GameInfo> {
             ))
         })
         .flatten()
-        .and_then(|v| Some(v["data"][0]["imageUrl"].as_str()?.to_string()));
+        .and_then(|v| Some(v["data"][0]["imageUrl"].as_str()?.to_string()))
+        // empty while roblox still draws it, and discord refuses that
+        .filter(|url| url.starts_with("https://"));
     Some(GameInfo {
         name: g["name"].as_str()?.to_string(),
         creator: g["creator"]["name"].as_str().unwrap_or("unknown").to_string(),
@@ -306,8 +308,17 @@ fn game_info(universe: u64, with_icon: bool) -> Option<GameInfo> {
     })
 }
 
+/// Asks twice, a game is only looked up once and a hiccup would leave it without
+/// a name until the next one.
 fn get(url: &str) -> Option<serde_json::Value> {
-    crate::net::client().get(url).send().ok()?.json().ok()
+    let ask = || {
+        let res = crate::net::client().get(url).send().ok()?;
+        res.error_for_status().ok()?.json().ok()
+    };
+    ask().or_else(|| {
+        std::thread::sleep(Duration::from_secs(1));
+        ask()
+    })
 }
 
 #[cfg(test)]

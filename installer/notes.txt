@@ -5,9 +5,11 @@ and updated before every launch.
 
 this build:
 
-- new look: round corners, no outline, calmer colours
-- the settings page is redone, with switches and more room
-- the launch box is gone, its buttons sit next to the version now
-- it is spelled Cheesestrap everywhere
+- old roblox versions are deleted after an update instead of piling up
+- uninstall never closes an open studio, and leaves other roblox tools alone
+- a download that gets cut off is tried again
+- updates are downloaded to a folder other programs cannot write to
+- the play button on the website starts a bit faster
+- left and right move between the buttons, s and q work everywhere
 
 built with claude, https://claude.com/claude-code

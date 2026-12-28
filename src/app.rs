@@ -41,7 +41,7 @@ pub enum WorkerMsg {
     UpdateDownloaded(Result<std::path::PathBuf, String>),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SavedSettings {
     #[serde(default)]
     logs_to_file: bool,
@@ -49,6 +49,16 @@ struct SavedSettings {
     show_hints: bool,
     #[serde(default = "default_true")]
     discord: bool,
+}
+
+impl Default for SavedSettings {
+    fn default() -> Self {
+        Self {
+            logs_to_file: false,
+            show_hints: true,
+            discord: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -65,10 +75,11 @@ fn settings_path() -> Option<std::path::PathBuf> {
     crate::roblox::app_base_dir().map(|d| d.join("settings.json"))
 }
 
-fn load_saved() -> Option<SavedSettings> {
-    let p = settings_path()?;
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text).ok()
+fn load_saved() -> SavedSettings {
+    settings_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 fn save_settings(app: &App) {
@@ -82,11 +93,7 @@ fn save_settings(app: &App) {
 
 /// Saves the discord switch alone, for the tray where no app is around.
 pub fn store_presence() {
-    let mut s = load_saved().unwrap_or(SavedSettings {
-        logs_to_file: false,
-        show_hints: true,
-        discord: true,
-    });
+    let mut s = load_saved();
     s.discord = crate::discord::enabled();
     write_saved(&s);
 }
@@ -121,8 +128,6 @@ pub struct App {
     pub request: Option<Request>,
     /// What the splash is about.
     pub launching_what: Product,
-    pub extra_args: String,
-    pub editing_args: bool,
     pub player: Versions,
     pub studio: Versions,
     pub log: Vec<String>,
@@ -152,10 +157,7 @@ pub struct App {
 impl App {
     pub fn new(tx: Sender<WorkerMsg>, rx: Receiver<WorkerMsg>) -> Self {
         let saved = load_saved();
-        // read everything off it before the struct literal moves it
-        let logs_to_file = saved.as_ref().map(|s| s.logs_to_file).unwrap_or(false);
-        crate::discord::set_enabled(saved.as_ref().map(|s| s.discord).unwrap_or(true));
-        let show_hints = saved.as_ref().map(|s| s.show_hints).unwrap_or(true);
+        crate::discord::set_enabled(saved.discord);
         Self {
             focus: Focus::Menu,
             using_keyboard: false,
@@ -163,8 +165,8 @@ impl App {
             menu_idx: 0,
             action_idx: 0,
             settings_idx: 0,
-            logs_to_file,
-            show_hints,
+            logs_to_file: saved.logs_to_file,
+            show_hints: saved.show_hints,
             launching: false,
             joining: None,
             game: None,
@@ -175,8 +177,6 @@ impl App {
             hover: None,
             request: None,
             launching_what: Product::Player,
-            extra_args: String::new(),
-            editing_args: false,
             player: Versions::default(),
             studio: Versions::default(),
             log: vec![
@@ -420,7 +420,7 @@ impl App {
         self.update_pct = 0;
         self.push_log(format!(
             "updating to Cheesestrap {}...",
-            release.version
+            crate::update::pretty(&release.version)
         ));
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -530,8 +530,7 @@ impl App {
                 }
             });
         }
-        let mut args = request.launch_args();
-        args.extend(self.extra_args.split_whitespace().map(String::from));
+        let args = request.launch_args();
         thread::spawn(move || {
             let _ = tx.send(WorkerMsg::Log("checking for updates...".to_string()));
             let latest = match roblox::fetch_latest_guid(product) {
@@ -609,6 +608,10 @@ impl App {
             Product::Studio => 1,
         };
         self.push_log(why);
+        // a website launch skips this at the start
+        if self.versions(self.launching_what).latest.is_none() {
+            self.refresh_versions();
+        }
     }
 
     fn client_ready(&mut self, guid: String) {
@@ -635,7 +638,11 @@ impl App {
                     self.studio = studio;
                     self.busy = false;
                     self.refresh_flags();
-                    self.push_log("version info refreshed.".to_string());
+                    if self.player.latest.is_some() && self.studio.latest.is_some() {
+                        self.push_log("version info refreshed.");
+                    } else {
+                        self.push_log("version check failed, roblox could not be reached.");
+                    }
                 }
                 WorkerMsg::Progress { done, total } => {
                     let Some(pct) = done.checked_mul(100).and_then(|d| d.checked_div(total))
@@ -667,8 +674,8 @@ impl App {
                 WorkerMsg::Launched(Err(e)) => self.launch_failed(format!("launch failed: {e}")),
                 WorkerMsg::Uninstalled(lines) => {
                     self.busy = false;
-                    self.player.installed = None;
-                    self.studio.installed = None;
+                    self.player.installed = roblox::latest_installed(Product::Player);
+                    self.studio.installed = roblox::latest_installed(Product::Studio);
                     for line in lines {
                         self.push_log(line);
                     }
