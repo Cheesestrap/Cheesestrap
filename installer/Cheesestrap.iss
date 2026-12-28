@@ -14,7 +14,7 @@
 AppId={{4C4F7B38-F25B-4B4C-8D62-11543D6A8F5D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppPublisher=Baran
+AppPublisher=nenquen
 DefaultDirName={autopf}\Cheesestrap
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
