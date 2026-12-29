@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.telephony.TelephonyManager;
 import android.view.WindowInsets;
 
 import org.json.JSONException;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.net.UnknownHostException;
+import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -50,6 +52,7 @@ public class MainActivity extends NativeActivity {
                 .putOpt("roblox", version(ROBLOX))
                 .put("shizuku", shizuku())
                 .put("market", getPackageManager().getLaunchIntentForPackage(MARKET) != null)
+                .put("country", country())
                 .put("top", barTop)
                 .put("bottom", barBottom)
                 .putOpt("written", takeWritten())
@@ -161,6 +164,12 @@ public class MainActivity extends NativeActivity {
             // it can go away between two of these questions
             return "stopped";
         }
+    }
+
+    /** The sim knows best, the store goes by it too. */
+    private String country() {
+        String sim = getSystemService(TelephonyManager.class).getSimCountryIso();
+        return sim == null || sim.isEmpty() ? Locale.getDefault().getCountry() : sim;
     }
 
     private String version(String app) {

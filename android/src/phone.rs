@@ -33,6 +33,8 @@ pub struct State {
     pub shizuku: Shizuku,
     /// google play is there and can be opened
     pub market: bool,
+    /// two letters, empty when the phone does not know
+    pub country: String,
     /// pixels at the top and bottom that belong to the system bars
     pub top: f32,
     pub bottom: f32,

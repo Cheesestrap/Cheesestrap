@@ -37,6 +37,8 @@ pub struct App {
     pub found: Option<Result<Found, String>>,
     asking: Option<Receiver<Result<Found, String>>>,
     asked: Instant,
+    /// google play turned out not to have it
+    pub no_play: bool,
     pub logo: Option<egui::TextureHandle>,
 }
 
@@ -58,6 +60,7 @@ impl App {
             found: None,
             asking: None,
             asked: Instant::now(),
+            no_play: false,
             logo: None,
         };
         app.ask_stores();
@@ -142,15 +145,16 @@ impl App {
     pub fn ask_stores(&mut self) {
         let (tx, rx) = channel();
         let get = self.phone.fetcher();
+        let country = self.phone.state().unwrap_or_default().country;
         self.found = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
-        std::thread::spawn(move || tx.send(store::look(get)));
+        std::thread::spawn(move || tx.send(store::look(get, &country)));
     }
 
     pub fn next(&self) -> Option<Next> {
         let found = self.found.as_ref()?.as_ref().ok()?;
-        Some(found.next(self.state.roblox.as_deref(), self.state.market))
+        Some(found.next(self.state.roblox.as_deref(), self.state.market && !self.no_play))
     }
 
     /// Tells the phone something and shows when it does not listen.

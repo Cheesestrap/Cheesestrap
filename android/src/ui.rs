@@ -186,6 +186,7 @@ fn progress(ui: &mut Ui, step: Step, percent: u8) {
 /// What was pressed in the roblox box.
 enum Press {
     Ask,
+    NoPlay,
     Open(&'static str),
     Install(String),
     Pick,
@@ -275,6 +276,9 @@ impl App {
                     if button(ui, "open google play") {
                         press = Some(Press::Open("market://details?id=com.roblox.client"));
                     }
+                    if button(ui, "it is not there") {
+                        press = Some(Press::NoPlay);
+                    }
                 }
                 (Some(Next::Download(offer)), _) => {
                     let mb = offer.size / 1_000_000;
@@ -296,6 +300,7 @@ impl App {
         });
         match press {
             Some(Press::Ask) => self.ask_stores(),
+            Some(Press::NoPlay) => self.no_play = true,
             Some(Press::Open(address)) => self.tell(|p| p.open(address)),
             Some(Press::Install(url)) => self.tell(|p| p.install(&url)),
             Some(Press::Pick) => self.tell(|p| p.pick_file()),

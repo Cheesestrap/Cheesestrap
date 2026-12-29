@@ -8,10 +8,8 @@
 
 use serde_json::Value;
 
-/// Without a country google answers for the one the phone is in.
-const PLAY_HERE: &str = "https://play.google.com/store/apps/details?id=com.roblox.client";
-const PLAY_US: &str =
-    "https://play.google.com/store/apps/details?id=com.roblox.client&gl=US&hl=en";
+/// Needs a country at the end, without one google guesses and is often wrong.
+const PLAY: &str = "https://play.google.com/store/apps/details?id=com.roblox.client&hl=en&gl=";
 const APTOIDE: &str =
     "https://ws75.aptoide.com/api/7/app/getVersions?package_name=com.roblox.client&limit=40";
 /// The list has no address to download from, only this one does.
@@ -45,15 +43,16 @@ pub enum Next {
     File,
 }
 
-/// Asks all of them. Fails only when none of them was any help.
-pub fn look(get: impl Fn(&str) -> Answer) -> Result<Found, String> {
+/// Asks all of them, `country` is where the phone is. Fails only when none of them was any help.
+pub fn look(get: impl Fn(&str) -> Answer, country: &str) -> Result<Found, String> {
     let ok = |answer: Answer| match answer {
         Ok((200, text)) => Ok(text),
         Ok((status, _)) => Err(format!("the store answered {status}")),
         Err(e) => Err(e),
     };
-    let play = matches!(get(PLAY_HERE), Ok((200, _)));
-    let newest = ok(get(PLAY_US)).map(|page| play_version(&page));
+    let play = country.len() == 2
+        && matches!(get(&format!("{PLAY}{}", country.to_uppercase())), Ok((200, _)));
+    let newest = ok(get(&format!("{PLAY}US"))).map(|page| play_version(&page));
     let aptoide = ok(get(APTOIDE)).and_then(|list| match best_on_aptoide(&list) {
         Some(id) => ok(get(&format!("{APTOIDE_APP}{id}"))).map(|app| aptoide_offer(&app)),
         None => Ok(None),
@@ -176,9 +175,11 @@ mod tests {
             let text = String::from_utf8_lossy(&out.stdout);
             let (body, status) = text.rsplit_once('\n').unwrap();
             Ok((status.parse().unwrap(), body.to_string()))
-        })
+        }, "tr")
         .unwrap();
         println!("{found:?}");
+        // should this one fail, roblox is back in turkey
+        assert!(!found.play);
         assert!(found.newest.is_some() && found.aptoide.is_some());
     }
 
@@ -227,8 +228,10 @@ mod tests {
                 false => Err("no network".to_string()),
             }
         };
-        assert!(look(one("https://ws75.aptoide.com/")).unwrap().aptoide.is_some());
-        assert!(look(one(PLAY_US)).unwrap().aptoide.is_none());
-        assert_eq!(look(|_| Err("no network".into())), Err("no network".into()));
+        assert!(look(one("https://ws75.aptoide.com/"), "tr").unwrap().aptoide.is_some());
+        let play = look(one(PLAY), "tr").unwrap();
+        assert!(play.play && play.aptoide.is_none());
+        assert!(!look(one(PLAY), "").unwrap().play);
+        assert_eq!(look(|_| Err("no network".into()), "tr"), Err("no network".into()));
     }
 }
