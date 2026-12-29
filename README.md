@@ -23,8 +23,8 @@ there is no console and no terminal window behind it.
 
 ## Install
 
-Grab the setup from the [latest release](https://github.com/Cheesestrap/Cheesestrap/releases/latest)
-and run it. Start Cheesestrap once after that, it registers itself for the
+Grab the setup from [cheesestrap.github.io](https://cheesestrap.github.io) or the
+[latest release](https://github.com/Cheesestrap/Cheesestrap/releases/latest) and run it. Start Cheesestrap once after that, it registers itself for the
 website play button.
 
 ## Build
