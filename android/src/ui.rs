@@ -247,7 +247,7 @@ impl App {
             Shizuku::Ask => (
                 "needs your ok",
                 theme::CHEESE,
-                "allow Cheesestrap to use it once.",
+                "you only have to allow Cheesestrap once.",
                 Some("allow"),
             ),
             Shizuku::Denied => (
