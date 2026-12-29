@@ -1,6 +1,9 @@
 # Cheesestrap for Android
 
-Early. There is no release yet, and it has only been tried on one phone.
+Get [Cheesestrap.apk](https://github.com/Cheesestrap/Cheesestrap/releases/download/android/Cheesestrap.apk).
+It needs Android 8 or newer. It is still young and has been tried on one real
+phone and on emulators with Android 9 and 15. It does not update itself yet, a new
+version is installed over the old one.
 
 It installs Roblox, tells when there is a newer one, sets the graphics settings
 Roblox allows for local use and starts Roblox with them. Roblox itself is not
@@ -31,6 +34,15 @@ works without it: then Cheesestrap just installs Roblox and keeps it up to date.
 The part that runs with those rights is
 [FlagWriter.java](app/src/main/java/io/github/cheesestrap/app/FlagWriter.java).
 It writes that one file and closes Roblox, nothing else.
+
+## Is it the real one
+
+Every release is signed with the same key, Android refuses an update that is not.
+The SHA-256 fingerprint of its certificate:
+
+```
+d015d457360d34a609a09b0ecd315a3671559e26a542577c7d86775fe579e353
+```
 
 ## Building
 

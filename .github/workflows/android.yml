@@ -3,6 +3,8 @@ name: android
 on:
   push:
     branches: [main]
+    # pushing this tag again ships the next version, see the publish job
+    tags: [android]
     paths: ["android/**", ".github/workflows/android.yml"]
   pull_request:
     paths: ["android/**", ".github/workflows/android.yml"]
@@ -32,6 +34,29 @@ jobs:
           theirs=$(grep -m1 "^version" ../windows/Cargo.toml)
           echo "$ours, windows: $theirs"
           [ "$ours" = "$theirs" ]
+
+      # looked at before anything gets built, phones only take a higher one
+      - name: Not published yet
+        if: github.ref == 'refs/tags/android'
+        run: |
+          new=$(grep -m1 "^version" Cargo.toml | cut -d'"' -f2)
+          url=https://github.com/$GITHUB_REPOSITORY/releases/download/android/version.txt
+          old=$(curl -sL "$url" | grep -oP "^app=\K[0-9.]+" || true)
+          echo "shipping $new, live: ${old:-none}"
+          if [ -n "$old" ]; then
+            [ "$old" != "$new" ]
+            [ "$(printf "%s\n%s\n" "$old" "$new" | sort -V | tail -1)" = "$new" ]
+          fi
+
+      # only a release gets the real key
+      - name: Get the release key
+        if: github.ref == 'refs/tags/android'
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          [ -n "$KEY" ]
+          (umask 077; base64 -d <<< "$KEY" > "$RUNNER_TEMP/release.p12")
+          echo "CHEESE_KEY=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
 
       - name: Set up Rust
         run: |
@@ -68,6 +93,7 @@ jobs:
       - name: Build the app
         env:
           NEWEST: ${{ inputs.newest }}
+          CHEESE_KEY_PASSWORD: ${{ github.ref == 'refs/tags/android' && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           # the runner would put the key somewhere else
@@ -75,6 +101,14 @@ jobs:
           mkdir -p "$ANDROID_USER_HOME"
           if [ -n "$NEWEST" ]; then export CHEESE_NEWEST=$NEWEST; fi
           bash build.sh
+
+      - name: Signed with the release key
+        if: github.ref == 'refs/tags/android'
+        run: |
+          rm "$CHEESE_KEY"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee certs
+          grep -q "SHA-256 digest: d015d457360d34a609a09b0ecd315a3671559e26a542577c7d86775fe579e353" certs
 
       - name: Upload the app
         uses: actions/upload-artifact@v4
@@ -92,7 +126,7 @@ jobs:
           if-no-files-found: ignore
 
   emulator:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/android'
     needs: android
     runs-on: ubuntu-24.04
     strategy:
@@ -133,3 +167,36 @@ jobs:
           name: emulator-${{ matrix.api }}
           path: shots
           if-no-files-found: ignore
+
+  # only what just installed roblox on the emulators gets out
+  publish:
+    if: github.ref == 'refs/tags/android'
+    needs: emulator
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cheesestrap-android
+
+      # never marked as the latest one, that is the windows setup
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 "^version" android/Cargo.toml | cut -d'"' -f2)
+          mv app-release.apk Cheesestrap.apk
+          printf "app=%s\nsha256=%s\n" "$version" "$(sha256sum Cheesestrap.apk | cut -d' ' -f1)" > version.txt
+          cat version.txt
+          about=(--title "Cheesestrap for Android" --notes-file android/notes.txt --latest=false)
+          if gh release view android > /dev/null 2>&1; then
+            # the app first, nothing may point at one that is not there yet
+            gh release upload android Cheesestrap.apk --clobber
+            gh release upload android version.txt --clobber
+            gh release edit android "${about[@]}"
+          else
+            gh release create android Cheesestrap.apk version.txt --verify-tag "${about[@]}"
+          fi

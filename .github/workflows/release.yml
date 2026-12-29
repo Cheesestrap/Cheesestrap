@@ -1,6 +1,6 @@
 name: release
 
-# This is the windows release, the only one there is so far. The tag is
+# This is the windows release, android.yml has the one for phones. The tag is
 # literally "release", so pushing it again is what ships the next
 # build. The version comes from Cargo.toml and has to be raised for each one.
 on:

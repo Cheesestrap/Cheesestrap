@@ -23,10 +23,24 @@ android {
         aidl = true
     }
 
+    // github has the real key and only uses it for a release
+    def key = System.getenv("CHEESE_KEY")
+    signingConfigs {
+        if (key) {
+            release {
+                storeFile = file(key)
+                storeType = "pkcs12"
+                storePassword = System.getenv("CHEESE_KEY_PASSWORD")
+                keyAlias = "cheesestrap"
+                keyPassword = System.getenv("CHEESE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // a key for trying it out, a real release needs one of its own
-            signingConfig = signingConfigs.debug
+            // everything else gets a key for trying it out
+            signingConfig = key ? signingConfigs.release : signingConfigs.debug
         }
     }
 

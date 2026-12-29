@@ -1,0 +1,16 @@
+Cheesestrap for Android, a small roblox launcher.
+
+installs roblox, updates it when there is a new version and starts it. needs
+android 8 or newer. get Cheesestrap.apk below and open it, android asks once
+whether your browser may install apps.
+
+- one button to install, update and play
+- roblox comes from apkpure and is only installed if roblox signed it
+- smoother edges, no grass and a gray sky, with the free app shizuku. everything
+  else works without it
+
+first release. it doesn't update itself yet, look here for new versions.
+
+looking for windows? https://cheesestrap.github.io
+
+built with claude, https://claude.com/claude-code
