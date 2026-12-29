@@ -48,7 +48,7 @@ Needs Inno Setup 6.
 ```
 cd installer
 powershell -ExecutionPolicy Bypass -File make-wizard-art.ps1
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DMyAppVersion=2.0.0 Cheesestrap.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DMyAppVersion=2.1.0 Cheesestrap.iss
 powershell -ExecutionPolicy Bypass -File make-version-txt.ps1
 ```
 
@@ -101,8 +101,8 @@ tray icon. The discord application id is `APP_ID` in `src/discord.rs`.
 Every release carries a `version.txt` next to the setup:
 
 ```
-app=2.0.0
-version=9999-2-0-0
+app=2.1.0
+version=9999-2-1-0
 file=Cheesestrap-Setup.exe
 size=7949423
 sha256=...

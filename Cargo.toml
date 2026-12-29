@@ -2,7 +2,7 @@
 name = "cheesestrap"
 # The one place the version lives. Raise it for every release, the release
 # workflow refuses to publish the same one twice.
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 
 [dependencies]

@@ -3,13 +3,11 @@ Cheesestrap, a small roblox client bootstrapper.
 no official installer, the client is downloaded into our own clients/ folder
 and updated before every launch.
 
-new in 2.0.0:
+new in 2.1.0:
 
-- plain version numbers instead of dates
-- new look with round corners, and a redone settings page
-- roblox studio has its own page
-- old roblox versions are deleted after an update instead of piling up
-- uninstall never closes an open studio, and leaves other roblox tools alone
-- a download that gets cut off is tried again
+- graphics page: smoother edges, hide the grass, ignore windows scaling and
+  real fullscreen with alt+enter. roblox reads them the next time it starts
+- the setup stops on 32-bit windows and says why, roblox no longer runs there
+- new home: https://cheesestrap.github.io
 
 built with claude, https://claude.com/claude-code
