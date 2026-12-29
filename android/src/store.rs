@@ -189,7 +189,7 @@ fn parts(version: &str) -> Option<(u32, u32, u32)> {
     numbers.next().is_none().then_some(three)
 }
 
-fn newer(this: &str, than: &str) -> bool {
+pub fn newer(this: &str, than: &str) -> bool {
     match (parts(this), parts(than)) {
         (Some(a), Some(b)) => a > b,
         _ => false,

@@ -19,8 +19,11 @@ build() {
         "app/src/main/jniLibs/$abi/libcheesestrap.so"
 }
 
-build aarch64-linux-android arm64-v8a aarch64-linux-android
-build armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi
+# the emulator needs no other
+if [ -z "${CHEESE_EMULATOR:-}" ]; then
+    build aarch64-linux-android arm64-v8a aarch64-linux-android
+    build armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi
+fi
 build x86_64-linux-android x86_64 x86_64-linux-android
 
 gradle --no-daemon --console=plain :app:lintRelease :app:assembleRelease

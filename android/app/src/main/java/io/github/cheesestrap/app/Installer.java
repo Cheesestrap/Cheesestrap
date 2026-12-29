@@ -14,6 +14,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -23,9 +24,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-import javax.net.ssl.HttpsURLConnection;
-
-/** Downloads roblox and puts it on the phone. */
+/** Downloads roblox, or a new version of ourselves, and puts it on the phone. */
 class Installer {
     /**
      * The keys roblox signs its app with, sha256 of the certificates. They are
@@ -96,7 +95,8 @@ class Installer {
         }
     }
 
-    synchronized void start(String url) {
+    /** `app` is roblox or our own name. */
+    synchronized void start(String url, String app) {
         if (step != null) return;
         int mine = ++run;
         percent = 0;
@@ -109,9 +109,9 @@ class Installer {
                 download(url, file, mine);
                 go(mine, "checking");
                 List<File> apks = unpack(file, mine);
-                check(apks.get(0));
+                check(apks.get(0), app);
                 go(mine, "installing");
-                commit(apks, mine);
+                commit(apks, app, mine);
             } catch (Cancelled e) {
                 // the user knows
             } catch (Exception e) {
@@ -142,12 +142,12 @@ class Installer {
     }
 
     private void download(String url, File to, int mine) throws IOException {
-        HttpsURLConnection web = (HttpsURLConnection) new URL(url).openConnection();
+        HttpURLConnection web = (HttpURLConnection) new URL(url).openConnection();
         web.setConnectTimeout(20000);
         web.setReadTimeout(30000);
         try {
             if (web.getResponseCode() != 200) {
-                throw new IOException("the store answered " + web.getResponseCode());
+                throw new IOException("the server answered " + web.getResponseCode());
             }
             long size = web.getContentLengthLong();
             try (InputStream in = web.getInputStream()) {
@@ -233,19 +233,38 @@ class Installer {
      * see whose it is. The other parts need the same one or android refuses.
      */
     @SuppressWarnings("deprecation")
-    private void check(File apk) throws Exception {
+    private void check(File apk, String app) throws Exception {
         int flags = PackageManager.GET_SIGNATURES;
         if (Build.VERSION.SDK_INT >= 28) flags |= PackageManager.GET_SIGNING_CERTIFICATES;
-        PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), flags);
+        PackageManager packages = activity.getPackageManager();
+        PackageInfo info = packages.getPackageArchiveInfo(apk.getPath(), flags);
         if (info == null) throw new IOException("the file is broken or not an app");
-        if (!MainActivity.ROBLOX.equals(info.packageName)) throw new IOException("this is not roblox");
+        if (!app.equals(info.packageName)) throw new IOException("this is another app");
+        String key = key(info);
+        if (app.equals(MainActivity.ROBLOX)) {
+            if (!ROBLOX_KEYS.contains(key)) {
+                throw new IOException("it is a fake, roblox did not sign it");
+            }
+            return;
+        }
+        PackageInfo ours = packages.getPackageInfo(app, flags);
+        if (key == null || !key.equals(key(ours))) {
+            throw new IOException("it is signed with another key than this one. "
+                    + "get it from cheesestrap.github.io");
+        }
+        if (info.versionCode <= ours.versionCode) {
+            throw new IOException("the new one is not there yet, try again later");
+        }
+    }
+
+    /** Who signed it, null when that is not exactly one. */
+    @SuppressWarnings("deprecation")
+    private static String key(PackageInfo info) throws Exception {
         Signature[] signers = info.signatures;
         if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
             signers = info.signingInfo.getApkContentsSigners();
         }
-        if (signers == null || signers.length != 1 || !ROBLOX_KEYS.contains(sha256(signers[0]))) {
-            throw new IOException("it is a fake, roblox did not sign it");
-        }
+        return signers == null || signers.length != 1 ? null : sha256(signers[0]);
     }
 
     private static String sha256(Signature signer) throws Exception {
@@ -256,13 +275,13 @@ class Installer {
         return text.toString();
     }
 
-    private void commit(List<File> apks, int mine) throws IOException {
+    private void commit(List<File> apks, String app, int mine) throws IOException {
         PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(MainActivity.ROBLOX);
+        params.setAppPackageName(app);
         if (Build.VERSION.SDK_INT >= 31) {
-            // only counts for updates of what we installed ourselves
+            // only counts for ourselves and for updates of what we installed
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         }
         int id = installer.createSession(params);

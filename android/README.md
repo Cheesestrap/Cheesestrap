@@ -2,8 +2,8 @@
 
 Get [Cheesestrap.apk](https://github.com/Cheesestrap/Cheesestrap/releases/download/android/Cheesestrap.apk).
 It needs Android 8 or newer. It is still young and has been tried on one real
-phone and on emulators with Android 9 and 15. It does not update itself yet, a new
-version is installed over the old one.
+phone and on emulators with Android 9 and 15. Versions after
+2.1.0 tell when there is a newer one and update themselves with one button.
 
 It installs Roblox, tells when there is a newer one, sets the graphics settings
 Roblox allows for local use and starts Roblox with them. Roblox itself is not

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use crate::flags::Graphics;
 use crate::phone::{Phone, Shizuku, State};
 use crate::store::{self, Offer, Verdict};
+use crate::update;
 
 /// Shizuku starts a process of its own for writing, old phones take a while.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -49,6 +50,11 @@ pub struct App {
     asked: Instant,
     /// The installed version they were asked about.
     asked_about: Option<String>,
+    /// A newer version of ourselves.
+    pub newer: Option<String>,
+    asking_newer: Option<Receiver<String>>,
+    /// What is being installed is ourselves, not roblox.
+    pub own: bool,
     /// An update is on its way, roblox starts afterwards.
     then_play: bool,
     pub logo: Option<egui::TextureHandle>,
@@ -73,6 +79,9 @@ impl App {
             asking: None,
             asked: Instant::now(),
             asked_about: None,
+            newer: None,
+            asking_newer: None,
+            own: false,
             then_play: false,
             logo: None,
         };
@@ -101,12 +110,18 @@ impl App {
                     self.play();
                 }
             }
-            Some(why) => self.note = Some(Note::Bad(format!("roblox was not installed: {why}"))),
+            Some(why) => {
+                let what = if self.own { "Cheesestrap was not updated" } else { "roblox was not installed" };
+                self.note = Some(Note::Bad(format!("{what}: {why}")));
+            }
             None => {}
         }
         if let Some(answer) = self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.news = Some(answer);
             self.asking = None;
+        }
+        if let Some(version) = self.asking_newer.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.newer = Some(version);
         }
         let failed = self.news.as_ref().is_some_and(|news| news.offer.is_err());
         let old = self.asked.elapsed() > if failed { RETRY } else { NEWS }
@@ -168,7 +183,7 @@ impl App {
         }
     }
 
-    /// Looks for a newer roblox, in the background.
+    /// Looks for a newer roblox and a newer Cheesestrap, in the background.
     pub fn ask_stores(&mut self) {
         let (tx, rx) = channel();
         let get = self.phone.fetcher();
@@ -177,6 +192,11 @@ impl App {
         self.news = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
+        // on their own, roblox should not have to wait for github
+        let (tell, newer) = channel();
+        let ask = self.phone.fetcher();
+        self.asking_newer = Some(newer);
+        std::thread::spawn(move || update::look(ask).map(|version| tell.send(version)));
         std::thread::spawn(move || {
             let verdict = roblox.and_then(|version| store::ask_roblox(&get, &version));
             tx.send(News { offer: store::look(&get, &abi), verdict })
@@ -194,8 +214,18 @@ impl App {
         let Some(url) = self.update().map(|offer| offer.url.clone()) else {
             return self.play();
         };
+        self.own = false;
         self.then_play = self.state.roblox.is_some();
         self.tell(|p| p.install(&url));
+    }
+
+    pub fn update_self(&mut self) {
+        if self.busy() || self.state.step.is_some() {
+            return;
+        }
+        self.own = true;
+        self.then_play = false;
+        self.tell(|p| p.install_self(&update::apk()));
     }
 
     /// Tells the phone something and shows when it does not listen.

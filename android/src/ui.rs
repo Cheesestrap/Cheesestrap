@@ -42,6 +42,7 @@ impl eframe::App for App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 self.header(ui);
+                self.cheesestrap(ui);
                 self.roblox(ui);
                 // without shizuku nothing in there would do anything
                 if self.state.shizuku != Shizuku::Missing {
@@ -235,6 +236,40 @@ impl App {
         );
     }
 
+    /// We are being replaced right now, nothing else should start.
+    fn own_step(&self) -> bool {
+        self.own && self.state.step.is_some()
+    }
+
+    /// Only there when a new version of ourselves is out.
+    fn cheesestrap(&mut self, ui: &mut Ui) {
+        let Some(version) = &self.newer else { return };
+        let step = self.state.step.filter(|_| self.own);
+        // one thing at a time
+        let free = self.state.step.is_none() && !self.busy();
+        let mut pressed = false;
+        panel(ui, "cheesestrap", |ui| {
+            ui.colored_label(theme::CHEESE, format!("{version} is out"));
+            let Some(step) = step else {
+                hint(ui, "Cheesestrap closes for the update, just open it again.");
+                pressed = free && button(ui, "update Cheesestrap");
+                return;
+            };
+            match step {
+                Step::Downloading => hint(ui, &format!("downloading, {}%", self.state.percent)),
+                Step::Checking => hint(ui, "checking that it is from us..."),
+                Step::Installing => hint(ui, "installing, open Cheesestrap again when it closes."),
+            }
+            progress(ui, step, self.state.percent);
+            pressed = button(ui, "cancel");
+        });
+        match (pressed, step) {
+            (true, Some(_)) => self.tell(|p| p.cancel_install()),
+            (true, None) => self.update_self(),
+            _ => {}
+        }
+    }
+
     fn roblox(&mut self, ui: &mut Ui) {
         let mut press = None;
         panel(ui, "roblox", |ui| {
@@ -242,7 +277,7 @@ impl App {
                 Some(version) => ui.colored_label(theme::GOOD, version),
                 None => ui.colored_label(theme::BAD, "not installed"),
             };
-            if let Some(step) = self.state.step {
+            if let Some(step) = self.state.step.filter(|_| !self.own) {
                 let text = match step {
                     Step::Downloading => format!("downloading, {}%", self.state.percent),
                     Step::Checking => "checking that it is from roblox...".into(),
@@ -268,7 +303,7 @@ impl App {
                     _ => "is out",
                 };
                 hint(ui, &format!("{version} {what}. {mb} MB from {}, only installed if roblox signed it.", offer.store));
-                if installed && verdict != Verdict::Required && button(ui, "play without updating") {
+                if installed && !self.own_step() && verdict != Verdict::Required && button(ui, "play without updating") {
                     press = Some(Press::Play);
                 }
                 return;
@@ -282,7 +317,7 @@ impl App {
                 }
                 (Err(why), None) => hint(ui, &format!("could not look for updates: {why}")),
             }
-            if button(ui, "look again") {
+            if !self.own_step() && button(ui, "look again") {
                 press = Some(Press::Ask);
             }
         });
@@ -378,6 +413,7 @@ impl App {
         let update = self.update().is_some();
         let text = match (self.busy(), self.state.step) {
             (true, _) => "starting...",
+            _ if self.own_step() => "updating Cheesestrap...",
             (_, Some(_)) => "installing...",
             _ if !installed => "install roblox",
             _ if update => "update and play",

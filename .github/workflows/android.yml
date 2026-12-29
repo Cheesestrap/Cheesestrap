@@ -90,6 +90,36 @@ jobs:
           cargo clippy --locked --target aarch64-linux-android -- -D warnings
           cargo test --locked
 
+      # this version and a pretend next one, it gets that from the computer the
+      # emulator runs on. they have the test key and never get published
+      - name: Build two to try the self update
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/android'
+        env:
+          CHEESE_HOME: http://localhost:8000
+          CHEESE_EMULATOR: 1
+          CHEESE_KEY: ""
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          export ANDROID_USER_HOME=$HOME/.android
+          mkdir -p "$ANDROID_USER_HOME" trial
+          apk=app/build/outputs/apk/release/app-release.apk
+          bash build.sh
+          cp $apk trial/old.apk
+          sed -i '0,/^version = .*/s//version = "99.0.0"/' Cargo.toml
+          sed -i '/^name = "cheesestrap"$/{n;s/.*/version = "99.0.0"/}' Cargo.lock
+          bash build.sh
+          cp $apk trial/Cheesestrap.apk
+          echo app=99.0.0 > trial/version.txt
+          git checkout Cargo.toml Cargo.lock
+
+      - name: Upload the two
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: self-update-trial
+          path: android/trial
+          retention-days: 3
+
       - name: Build the app
         env:
           NEWEST: ${{ inputs.newest }}
@@ -141,6 +171,11 @@ jobs:
         with:
           name: cheesestrap-android
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-update-trial
+          path: trial
+
       - name: Let the emulator use the processor
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -158,7 +193,9 @@ jobs:
           profile: pixel_6
           disk-size: 6G
           disable-animations: true
-          script: bash android/try-install.sh app-release.apk
+          script: |
+            bash android/try-install.sh app-release.apk
+            bash android/try-update.sh trial
 
       - name: Upload the pictures
         if: always()

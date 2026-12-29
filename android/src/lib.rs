@@ -4,6 +4,7 @@ mod phone;
 mod store;
 mod theme;
 mod ui;
+mod update;
 
 use phone::Phone;
 

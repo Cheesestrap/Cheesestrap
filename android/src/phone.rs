@@ -151,6 +151,11 @@ mod real {
             self.tell("install", url)
         }
 
+        /// The same for a new version of ourselves.
+        pub fn install_self(&self, url: &str) -> Result<(), String> {
+            self.tell("installSelf", url)
+        }
+
         pub fn cancel_install(&self) -> Result<(), String> {
             self.call("cancelInstall")
         }
@@ -216,6 +221,10 @@ impl Phone {
     }
 
     pub fn install(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn install_self(&self, _url: &str) -> Result<(), String> {
         Ok(())
     }
 

@@ -19,7 +19,8 @@
         android:hasCode="true"
         android:icon="@mipmap/icon"
         android:label="Cheesestrap"
-        android:theme="@style/Cheese">
+        android:theme="@style/Cheese"
+        android:usesCleartextTraffic="${cleartext}">
 
         <activity
             android:name=".MainActivity"

@@ -19,10 +19,9 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.UnknownHostException;
-
-import javax.net.ssl.HttpsURLConnection;
 
 import rikka.shizuku.Shizuku;
 
@@ -65,7 +64,7 @@ public class MainActivity extends NativeActivity {
      */
     public String get(String url, String headers) {
         try {
-            HttpsURLConnection web = (HttpsURLConnection) new URL(url).openConnection();
+            HttpURLConnection web = (HttpURLConnection) new URL(url).openConnection();
             web.setConnectTimeout(15000);
             web.setReadTimeout(15000);
             for (String header : headers.split("\n")) {
@@ -92,7 +91,12 @@ public class MainActivity extends NativeActivity {
     }
 
     public void install(String url) {
-        installer.start(url);
+        installer.start(url, ROBLOX);
+    }
+
+    /** Android closes us at the end of it. */
+    public void installSelf(String url) {
+        installer.start(url, getPackageName());
     }
 
     public void cancelInstall() {

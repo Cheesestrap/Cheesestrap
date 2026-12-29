@@ -17,6 +17,8 @@ android {
         targetSdk = 35
         versionCode = major * 10000 + minor * 100 + patch
         versionName = "$major.$minor.$patch"
+        // only builds that try the update out load it from the computer next to them
+        manifestPlaceholders = [cleartext: System.getenv("CHEESE_HOME") ? "true" : "false"]
     }
 
     buildFeatures {
