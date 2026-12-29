@@ -11,6 +11,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The app can stay open behind others for days, the news should not be as old.
 const NEWS: Duration = Duration::from_secs(60 * 60);
 
+/// The internet often comes back a moment after the app was opened.
+const RETRY: Duration = Duration::from_secs(15);
+
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 struct Saved {
@@ -105,7 +108,9 @@ impl App {
             self.news = Some(answer);
             self.asking = None;
         }
-        let old = self.asked.elapsed() > NEWS || self.asked_about != self.state.roblox;
+        let failed = self.news.as_ref().is_some_and(|news| news.offer.is_err());
+        let old = self.asked.elapsed() > if failed { RETRY } else { NEWS }
+            || self.asked_about != self.state.roblox;
         if old && self.state.step.is_none() {
             self.ask_stores();
         }
