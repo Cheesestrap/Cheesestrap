@@ -1,14 +1,19 @@
-name: build
+name: windows
 
 on:
   push:
     branches: [main]
+    paths: ["windows/**", ".github/workflows/windows.yml"]
   pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
   workflow_dispatch:
 
 jobs:
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
 
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +33,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: windows
           key: windows-msvc-release
 
       - name: Run the tests
@@ -71,12 +77,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cheesestrap-app
-          path: target/release/cheesestrap.exe
+          path: windows/target/release/cheesestrap.exe
           if-no-files-found: error
 
       - name: Upload the setup
         uses: actions/upload-artifact@v4
         with:
           name: cheesestrap-setup
-          path: installer/output/Cheesestrap-Setup.exe
+          path: windows/installer/output/Cheesestrap-Setup.exe
           if-no-files-found: error
