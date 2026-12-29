@@ -22,19 +22,28 @@ for _ in $(seq 10); do
     adb shell input keyevent KEYCODE_BACK
     adb shell am start -W -n $app/.MainActivity
 done
-sleep 10
-shot 1-offer
 
-# the big button, by its colour
-read -r x y < <(python3 - shots/1-offer.png <<'P'
+# the big button, by its colour. the internet of the emulator can come late, the
+# app looks again by itself
+find_button() {
+    python3 - shots/1-offer.png <<'P'
 import sys
 from PIL import Image
 im = Image.open(sys.argv[1]).convert("RGB")
 w, h = im.size
 wide = [y for y in range(h) if im.getpixel((w // 5, y)) == im.getpixel((w * 4 // 5, y)) == (255, 201, 60)]
-print(w // 5, wide[0] + 40)
+if wide:
+    print(w // 5, wide[0] + 40)
 P
-)
+}
+for _ in $(seq 12); do
+    sleep 10
+    shot 1-offer
+    spot=$(find_button)
+    [ -n "$spot" ] && break
+    echo "nothing to install yet"
+done
+read -r x y <<< "$spot"
 adb shell input swipe "$x" "$y" "$x" "$y" 90
 sleep 4
 shot 2-downloading
