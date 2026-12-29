@@ -15,6 +15,8 @@ AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}
 AppPublisher=nenquen
 DefaultDirName={autopf}\Cheesestrap
+; roblox itself only comes as 64 bit, so there is nothing to launch elsewhere
+ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=output
@@ -33,6 +35,10 @@ UninstallDisplayIcon={app}\{#MyAppExe}
 AppPublisherURL=https://github.com/Cheesestrap/Cheesestrap
 SetupIconFile=..\assets\icon.ico
 DisableProgramGroupPage=yes
+
+[Messages]
+; what inno shows when ArchitecturesAllowed says no
+WindowsVersionNotSupported=Cheesestrap needs 64-bit Windows, because Roblox no longer runs on 32-bit.
 
 [Files]
 Source: "..\target\release\{#MyAppExe}"; DestDir: "{app}"; Flags: ignoreversion
