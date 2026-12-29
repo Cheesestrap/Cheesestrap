@@ -10,6 +10,8 @@ version() { adb shell dumpsys package $roblox | grep -m1 -oE 'versionName=.*' ||
 
 adb install "$1"
 adb shell appops set $app REQUEST_INSTALL_PACKAGES allow
+# newer ones keep this for the uid
+adb shell appops set --uid $app REQUEST_INSTALL_PACKAGES allow || true
 adb shell am start -W -n $app/.MainActivity
 # the first start of an emulator is slow, something may still hang in front
 for _ in $(seq 10); do
