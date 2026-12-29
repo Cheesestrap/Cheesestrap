@@ -1,10 +1,7 @@
 package io.github.cheesestrap.app;
 
 import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
-import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -41,7 +38,9 @@ class Installer {
     /** As they are written in the names of split files. */
     private static final List<String> ABIS =
             Arrays.asList("arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86");
-    private static final String DONE = "io.github.cheesestrap.app.INSTALLED";
+
+    /** The one that hears from InstallResult. */
+    static volatile Installer current;
 
     private final MainActivity activity;
     private final File dir;
@@ -61,18 +60,7 @@ class Installer {
     Installer(MainActivity activity) {
         this.activity = activity;
         dir = new File(activity.getCacheDir(), "roblox");
-        BroadcastReceiver receiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                result(intent);
-            }
-        };
-        IntentFilter filter = new IntentFilter(DONE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            activity.registerReceiver(receiver, filter);
-        }
+        current = this;
     }
 
     synchronized String takeFailed() {
@@ -295,7 +283,7 @@ class Installer {
                     it.fsync(out);
                 }
             }
-            Intent done = new Intent(DONE).setPackage(activity.getPackageName());
+            Intent done = new Intent(activity, InstallResult.class);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             // android fills in how it went
             if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
@@ -307,7 +295,7 @@ class Installer {
     }
 
     @SuppressWarnings("deprecation")
-    private synchronized void result(Intent intent) {
+    synchronized void result(Intent intent) {
         if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != session) return;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS,
                 PackageInstaller.STATUS_FAILURE);
