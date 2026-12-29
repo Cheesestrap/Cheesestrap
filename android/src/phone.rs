@@ -31,8 +31,8 @@ pub struct State {
     /// version of the installed roblox
     pub roblox: Option<String>,
     pub shizuku: Shizuku,
-    /// the processors its apps can be made for, best first
-    pub abis: String,
+    /// the processor its apps are best made for
+    pub abi: String,
     /// pixels at the top and bottom that belong to the system bars
     pub top: f32,
     pub bottom: f32,

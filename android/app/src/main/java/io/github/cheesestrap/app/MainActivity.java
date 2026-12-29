@@ -49,7 +49,7 @@ public class MainActivity extends NativeActivity {
         return new JSONObject()
                 .putOpt("roblox", version(ROBLOX))
                 .put("shizuku", shizuku())
-                .put("abis", String.join(",", Build.SUPPORTED_ABIS))
+                .put("abi", Build.SUPPORTED_ABIS[0])
                 .put("top", barTop)
                 .put("bottom", barBottom)
                 .putOpt("written", takeWritten())

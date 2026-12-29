@@ -151,11 +151,11 @@ impl App {
     pub fn ask_stores(&mut self) {
         let (tx, rx) = channel();
         let get = self.phone.fetcher();
-        let abis = self.phone.state().unwrap_or_default().abis;
+        let abi = self.phone.state().unwrap_or_default().abi;
         self.found = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
-        std::thread::spawn(move || tx.send(store::look(get, &abis)));
+        std::thread::spawn(move || tx.send(store::look(get, &abi)));
     }
 
     /// The roblox to install, when there is a newer one or none yet.

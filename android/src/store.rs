@@ -10,7 +10,8 @@ use serde_json::Value;
 
 const APKPURE: &str =
     "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
-/// Without these it does not answer, the processors come after them.
+/// Without these it does not answer, the processor comes after them. With
+/// more than one it stops caring and gives everybody the file for arm64.
 const APKPURE_HEADERS: &str = "x-cv: 3172501\nx-sv: 29\nx-gp: 1\nx-abis: ";
 const APTOIDE: &str =
     "https://ws75.aptoide.com/api/7/app/getVersions?package_name=com.roblox.client&limit=40";
@@ -35,16 +36,15 @@ impl Offer {
     }
 }
 
-/// `get` loads an address with some headers, `abis` is what the phone can run,
-/// best first.
-pub fn look(get: impl Fn(&str, &str) -> Answer, abis: &str) -> Result<Offer, String> {
+/// `get` loads an address with some headers, `abi` is the best the phone can run.
+pub fn look(get: impl Fn(&str, &str) -> Answer, abi: &str) -> Result<Offer, String> {
     let ok = |answer: Answer| match answer {
         Ok((200, text)) => Ok(text),
         Ok((status, _)) => Err(format!("the store answered {status}")),
         Err(e) => Err(e),
     };
     let nothing = || "the store has no roblox".to_string();
-    let apkpure = ok(get(APKPURE, &format!("{APKPURE_HEADERS}{abis}"))).and_then(|text| {
+    let apkpure = ok(get(APKPURE, &format!("{APKPURE_HEADERS}{abi}"))).and_then(|text| {
         let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
         best_on_apkpure(&bytes).ok_or_else(nothing)
     });
@@ -102,7 +102,7 @@ fn find<'a>(message: &[Field<'a>], number: u64) -> Option<Field<'a>> {
 }
 
 /// The newest one, the first of them if there are several: that one is made
-/// for the best processor the phone has.
+/// for the processor we asked for.
 fn best_on_apkpure(answer: &[u8]) -> Option<Offer> {
     let mut all = Vec::new();
     apkpure_offers(answer, 0, &mut all);
@@ -259,7 +259,7 @@ mod tests {
             look(
                 |url, headers| match url {
                     APKPURE if apkpure => {
-                        assert!(headers.ends_with("x-abis: arm64-v8a,armeabi-v7a"));
+                        assert!(headers.ends_with("x-abis: arm64-v8a"));
                         Ok((200, apkpure_says().into_iter().map(char::from).collect()))
                     }
                     APKPURE => Ok((503, String::new())),
@@ -267,7 +267,7 @@ mod tests {
                     _ if aptoide => Ok((200, APP.into())),
                     _ => Err("no network".into()),
                 },
-                "arm64-v8a,armeabi-v7a",
+                "arm64-v8a",
             )
         };
         assert_eq!(store(true, true).unwrap().store, "apkpure");
@@ -288,11 +288,16 @@ mod tests {
             let (body, status) = text.rsplit_once('\n').unwrap();
             Ok((status.parse().unwrap(), body.to_string()))
         };
-        for abis in ["arm64-v8a,armeabi-v7a,armeabi", "armeabi-v7a,armeabi", "x86_64,arm64-v8a"] {
-            let offer = look(get, abis).unwrap();
-            println!("{abis}: {offer:?}");
+        let mut urls = Vec::new();
+        for abi in ["arm64-v8a", "armeabi-v7a", "x86_64"] {
+            let offer = look(get, abi).unwrap();
+            println!("{abi}: {offer:?}");
             assert_eq!(offer.store, "apkpure");
+            // up to here it is the same for the same file
+            urls.push(offer.url.split('?').next().unwrap().to_string());
         }
+        urls.dedup();
+        assert_eq!(urls.len(), 3);
         let offer = look(|u, h| if u == APKPURE { Err("down".into()) } else { get(u, h) }, "");
         println!("{offer:?}");
         assert_eq!(offer.unwrap().store, "aptoide");
