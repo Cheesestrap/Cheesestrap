@@ -139,6 +139,10 @@ impl App {
         };
         // the old answer stays until there is a new one
         if self.asked.elapsed() > wait && self.state.step.is_none() {
+            if self.asking.is_some() && self.news.is_none() {
+                let offer = Err("they take too long".into());
+                self.news = Some(News { offer, verdict: None });
+            }
             self.ask_stores();
         }
 
