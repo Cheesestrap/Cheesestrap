@@ -56,6 +56,9 @@ jobs:
       - name: Build the app
         run: |
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          # the runner would put the key somewhere else
+          export ANDROID_USER_HOME=$HOME/.android
+          mkdir -p "$ANDROID_USER_HOME"
           bash build.sh
 
       - name: Upload the app
