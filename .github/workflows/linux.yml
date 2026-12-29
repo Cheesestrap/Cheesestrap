@@ -1,0 +1,90 @@
+name: linux
+
+on:
+  push:
+    branches: [main]
+    paths: ["linux/**", ".github/workflows/linux.yml"]
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # the oldest one there is, a program built here also runs on newer systems
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustc -vV
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux
+
+      - name: Install what the tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick \
+            mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0 \
+            libxcursor1 libxi6 xdg-utils desktop-file-utils
+
+      - name: Run the tests
+        run: |
+          cargo clippy --release --locked --all-targets -- -D warnings
+          cargo test --release --locked
+
+      - name: Build the app
+        run: cargo build --release --locked
+
+      # these change the home folder and download the real mocktail
+      - name: Run the tests that touch the system
+        run: |
+          export XDG_DATA_HOME=$RUNNER_TEMP/data XDG_CONFIG_HOME=$RUNNER_TEMP/config
+          mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME"
+          cargo test --release --locked -- --ignored --test-threads=1 --nocapture
+
+      - name: Open the window and take pictures
+        run: |
+          export XDG_DATA_HOME=$RUNNER_TEMP/ui-data XDG_CONFIG_HOME=$RUNNER_TEMP/ui-config
+          mkdir -p shots
+          xvfb-run -a -s "-screen 0 1000x700x24" bash -e <<'SH'
+          ./target/release/cheesestrap > shots/output.txt 2>&1 &
+          pid=$!
+          sleep 8
+          window=$(xdotool search --name '^Cheesestrap$' | tail -1)
+          xdotool windowfocus "$window" || true
+          import -window root shots/play.png
+          xdotool key Down; sleep 1
+          import -window root shots/graphics.png
+          xdotool key Down; sleep 1
+          import -window root shots/settings.png
+          kill -0 $pid
+          xdotool key q; sleep 2
+          if kill -0 $pid; then echo "q did not close it"; exit 1; fi
+          SH
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheesestrap-linux-pictures
+          path: linux/shots
+          if-no-files-found: ignore
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheesestrap-linux
+          path: linux/target/release/cheesestrap
+          if-no-files-found: error
