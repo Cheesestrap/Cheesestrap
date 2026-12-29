@@ -1,0 +1,74 @@
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        run: |
+          rustup show
+          rustc -vV
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14.3
+
+      # the same key every time, or a phone refuses the next build
+      - name: Cache the key for test builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-test-key
+
+      - name: Run the tests
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --target aarch64-linux-android -- -D warnings
+          cargo test --locked
+
+      - name: Build the app
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          bash build.sh
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheesestrap-android
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload what lint said
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheesestrap-android-lint
+          path: android/app/build/reports/lint-results-release.txt
+          if-no-files-found: ignore
