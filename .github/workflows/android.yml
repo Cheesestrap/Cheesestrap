@@ -26,6 +26,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Same version as on windows
+        run: |
+          ours=$(grep -m1 "^version" Cargo.toml)
+          theirs=$(grep -m1 "^version" ../windows/Cargo.toml)
+          echo "$ours, windows: $theirs"
+          [ "$ours" = "$theirs" ]
+
       - name: Set up Rust
         run: |
           rustup show
