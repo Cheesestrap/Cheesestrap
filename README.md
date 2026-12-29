@@ -9,8 +9,8 @@ program in its own folder, they share nothing but the name and the look.
   Get it from [cheesestrap.github.io](https://cheesestrap.github.io) or the
   [latest release](https://github.com/Cheesestrap/Cheesestrap/releases/latest)
 - [linux/](linux/README.md) runs roblox through mocktail. Early, no release yet
-- [android/](android/README.md) starts roblox with your graphics settings.
-  Early, no release yet
+- [android/](android/README.md) installs roblox and starts it with your
+  graphics settings. Early, no release yet
 
 Not affiliated with Roblox Corporation.
 

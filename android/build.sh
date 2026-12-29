@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the rust half for both kinds of phones, gradle then packs the app.
+# Builds the rust half for every kind of phone, gradle then packs the app.
 # Needs ANDROID_HOME and ANDROID_NDK_HOME.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,5 +21,6 @@ build() {
 
 build aarch64-linux-android arm64-v8a aarch64-linux-android
 build armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi
+build x86_64-linux-android x86_64 x86_64-linux-android
 
 gradle --no-daemon --console=plain :app:lintRelease :app:assembleRelease

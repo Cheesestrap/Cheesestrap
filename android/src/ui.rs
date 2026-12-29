@@ -1,12 +1,14 @@
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui};
 
 use crate::app::{App, Note};
-use crate::phone::Shizuku;
+use crate::phone::{Shizuku, Step};
+use crate::store::Next;
 use crate::theme;
 
 const SIDE: f32 = 16.0;
 /// Everything that can be pressed is at least this high.
 const TOUCH: f32 = 48.0;
+const APKMIRROR: &str = "https://www.apkmirror.com/apk/roblox-corporation/roblox/";
 
 pub fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -28,7 +30,7 @@ impl eframe::App for App {
         let ppp = ui.ctx().pixels_per_point();
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::PANEL);
-        let (top, bottom) = self.state.bars;
+        let (top, bottom) = (self.state.top, self.state.bottom);
         let mut area = full;
         area.min.y += top / ppp + 8.0;
         area.max.y -= bottom / ppp + 12.0;
@@ -148,6 +150,48 @@ fn chip(text: &'static str) -> impl FnOnce(&egui::Painter, Rect) {
     }
 }
 
+/// One of ours, as wide as the box it is in.
+fn button(ui: &mut Ui, text: &str) -> bool {
+    ui.add_space(4.0);
+    let (rect, press) = ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::click());
+    let fill = if press.is_pointer_button_down_on() { theme::SELECT } else { theme::BUTTON };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::monospace(14.0),
+        theme::CREAM,
+    );
+    press.clicked()
+}
+
+/// A real bar while downloading, a block sliding back and forth otherwise.
+fn progress(ui: &mut Ui, step: Step, percent: u8) {
+    let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+    let (from, to) = match step {
+        Step::Downloading => (0.0, percent as f32 / 100.0),
+        _ => {
+            let x = (1.0 - (ui.input(|i| i.time) as f32 * 1.8).cos()) / 2.0 * 0.7;
+            (x, x + 0.3)
+        }
+    };
+    let mut fill = track;
+    fill.min.x = track.min.x + track.width() * from;
+    fill.max.x = track.min.x + track.width() * to;
+    ui.painter().rect_filled(track, 4.0, theme::BUTTON);
+    ui.painter().rect_filled(fill, 4.0, theme::CHEESE);
+}
+
+/// What was pressed in the roblox box.
+enum Press {
+    Ask,
+    Open(&'static str),
+    Install(String),
+    Pick,
+    Cancel,
+}
+
 impl App {
     fn header(&mut self, ui: &mut Ui) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
@@ -192,16 +236,72 @@ impl App {
     }
 
     fn roblox(&mut self, ui: &mut Ui) {
-        panel(ui, "roblox", |ui| match &self.state.roblox {
-            Some(version) => {
-                ui.colored_label(theme::GOOD, version);
-                hint(ui, "installed on this phone");
+        let next = self.next();
+        let newest = match &self.found {
+            Some(Ok(found)) => found.newest.clone().unwrap_or("a newer one".into()),
+            _ => String::new(),
+        };
+        let mut press = None;
+        panel(ui, "roblox", |ui| {
+            match &self.state.roblox {
+                Some(version) => ui.colored_label(theme::GOOD, version),
+                None => ui.colored_label(theme::BAD, "not installed"),
+            };
+            if let Some(step) = self.state.step {
+                let text = match step {
+                    Step::Downloading => format!("downloading, {}%", self.state.percent),
+                    Step::Checking => "checking that it is from roblox...".into(),
+                    Step::Installing => "installing...".into(),
+                };
+                hint(ui, &text);
+                progress(ui, step, self.state.percent);
+                if button(ui, "cancel") {
+                    press = Some(Press::Cancel);
+                }
+                return;
             }
-            None => {
-                ui.colored_label(theme::BAD, "not installed");
-                hint(ui, "install roblox first, Cheesestrap only starts it.");
+            let updating = self.state.roblox.is_some();
+            match (next, &self.found) {
+                (_, None) => hint(ui, "looking for updates..."),
+                (_, Some(Err(why))) => {
+                    hint(ui, &format!("could not look for updates: {why}"));
+                    if button(ui, "try again") {
+                        press = Some(Press::Ask);
+                    }
+                }
+                (None | Some(Next::Nothing), _) => hint(ui, "up to date"),
+                (Some(Next::Play), _) => {
+                    hint(ui, &format!("{newest} is on google play."));
+                    if button(ui, "open google play") {
+                        press = Some(Press::Open("market://details?id=com.roblox.client"));
+                    }
+                }
+                (Some(Next::Download(offer)), _) => {
+                    let mb = offer.size / 1_000_000;
+                    hint(ui, &format!("{} from aptoide, {mb} MB. only installed if roblox signed it.", offer.version));
+                    if button(ui, if updating { "update" } else { "install" }) {
+                        press = Some(Press::Install(offer.url));
+                    }
+                }
+                (Some(Next::File), _) => {
+                    hint(ui, &format!("{newest} is out. download it from apkmirror, then pick the file. only installed if roblox signed it."));
+                    if button(ui, "open apkmirror") {
+                        press = Some(Press::Open(APKMIRROR));
+                    }
+                    if button(ui, "pick the file") {
+                        press = Some(Press::Pick);
+                    }
+                }
             }
         });
+        match press {
+            Some(Press::Ask) => self.ask_stores(),
+            Some(Press::Open(address)) => self.tell(|p| p.open(address)),
+            Some(Press::Install(url)) => self.tell(|p| p.install(&url)),
+            Some(Press::Pick) => self.tell(|p| p.pick_file()),
+            Some(Press::Cancel) => self.tell(|p| p.cancel_install()),
+            None => {}
+        }
     }
 
     fn graphics_box(&mut self, ui: &mut Ui) {
@@ -229,7 +329,7 @@ impl App {
     }
 
     fn shizuku(&mut self, ui: &mut Ui) {
-        let (head, color, about, button) = match self.state.shizuku {
+        let (head, color, about, offer) = match self.state.shizuku {
             Shizuku::Ready => ("connected", theme::GOOD, "saves the settings for roblox.", None),
             Shizuku::Missing => (
                 "not installed",
@@ -262,7 +362,7 @@ impl App {
         panel(ui, "shizuku", |ui| {
             ui.colored_label(color, head);
             hint(ui, about);
-            let Some(text) = button else { return };
+            let Some(text) = offer else { return };
             if !applied {
                 ui.label(
                     egui::RichText::new("your changes are not in roblox yet.")
@@ -271,27 +371,15 @@ impl App {
                         .color(theme::CHEESE),
                 );
             }
-            ui.add_space(4.0);
-            let (rect, press) =
-                ui.allocate_exact_size(vec2(ui.available_width(), TOUCH), Sense::click());
-            let fill = if press.is_pointer_button_down_on() { theme::SELECT } else { theme::BUTTON };
-            ui.painter().rect_filled(rect, 10.0, fill);
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::monospace(14.0),
-                theme::CREAM,
-            );
-            pressed = press.clicked();
+            pressed = button(ui, text);
         });
         if pressed {
-            self.fix_shizuku();
+            self.tell(|p| p.fix_shizuku());
         }
     }
 
     fn play_button(&mut self, ui: &mut Ui, rect: Rect) {
-        let ready = self.state.roblox.is_some() && !self.busy();
+        let ready = self.state.roblox.is_some() && !self.busy() && self.state.step.is_none();
         let press = ui.interact(rect, ui.id().with("play"), Sense::click());
         let (fill, ink) = match (ready, press.is_pointer_button_down_on()) {
             (false, _) => (theme::BUTTON, theme::DIM),

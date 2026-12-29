@@ -1,6 +1,7 @@
 mod app;
 mod flags;
 mod phone;
+mod store;
 mod theme;
 mod ui;
 

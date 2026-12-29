@@ -12,6 +12,17 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.view.WindowInsets;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.net.UnknownHostException;
+
+import javax.net.ssl.HttpsURLConnection;
+
 import rikka.shizuku.Shizuku;
 
 /**
@@ -21,20 +32,76 @@ import rikka.shizuku.Shizuku;
 public class MainActivity extends NativeActivity {
     static final String ROBLOX = "com.roblox.client";
     private static final String SHIZUKU = "moe.shizuku.privileged.api";
+    private static final String MARKET = "com.android.vending";
     /** Has to grow whenever FlagWriter changes. */
     private static final int WRITER_VERSION = 1;
+    private static final int PICK_FILE = 1;
 
     private volatile int barTop;
     private volatile int barBottom;
-    private String written = "";
+    private String written;
+    private Installer installer;
 
     // called from rust
 
-    /** One answer per line, see State::parse in phone.rs. */
-    public String state() {
-        String roblox = version(ROBLOX);
-        return (roblox == null ? "" : roblox) + "\n" + shizuku() + "\n"
-                + barTop + "\n" + barBottom + "\n" + takeWritten();
+    /** Everything the window shows, see State in phone.rs. */
+    public String state() throws JSONException {
+        return new JSONObject()
+                .putOpt("roblox", version(ROBLOX))
+                .put("shizuku", shizuku())
+                .put("market", getPackageManager().getLaunchIntentForPackage(MARKET) != null)
+                .put("top", barTop)
+                .put("bottom", barBottom)
+                .putOpt("written", takeWritten())
+                .putOpt("step", installer.step)
+                .put("percent", installer.percent)
+                .putOpt("failed", installer.takeFailed())
+                .toString();
+    }
+
+    /** Loads a page: the status and the text, or an empty line and the reason. */
+    public String get(String url) {
+        try {
+            HttpsURLConnection web = (HttpsURLConnection) new URL(url).openConnection();
+            web.setConnectTimeout(15000);
+            web.setReadTimeout(15000);
+            try {
+                int status = web.getResponseCode();
+                if (status != 200) return status + "\n";
+                ByteArrayOutputStream text = new ByteArrayOutputStream();
+                byte[] part = new byte[1 << 14];
+                try (InputStream in = web.getInputStream()) {
+                    for (int n; (n = in.read(part)) > 0; ) text.write(part, 0, n);
+                }
+                return status + "\n" + text.toString("UTF-8");
+            } finally {
+                web.disconnect();
+            }
+        } catch (UnknownHostException e) {
+            return "\nthere is no internet";
+        } catch (IOException e) {
+            return "\n" + e.getMessage();
+        }
+    }
+
+    public void install(String url) {
+        installer.fromStore(url);
+    }
+
+    public void cancelInstall() {
+        installer.cancel();
+    }
+
+    public void pickFile() {
+        // the type of an apkm is anybody's guess
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*");
+        startActivityForResult(pick, PICK_FILE);
+    }
+
+    public void open(String address) {
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
     }
 
     public void writeFlags(String flags) {
@@ -104,17 +171,13 @@ public class MainActivity extends NativeActivity {
         }
     }
 
-    private void open(String address) {
-        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
-    }
-
     private synchronized void setWritten(String result) {
         written = result;
     }
 
     private synchronized String takeWritten() {
         String result = written;
-        written = "";
+        written = null;
         return result;
     }
 
@@ -163,7 +226,16 @@ public class MainActivity extends NativeActivity {
             readBars(insets);
             return view.onApplyWindowInsets(insets);
         });
+        // the rust side starts asking right after this
+        installer = new Installer(this);
         super.onCreate(saved);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_FILE && result == RESULT_OK && data != null && data.getData() != null) {
+            installer.fromFile(data.getData());
+        }
     }
 
     @SuppressWarnings("deprecation")

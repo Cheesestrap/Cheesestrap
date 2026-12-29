@@ -1,8 +1,10 @@
 //! Everything we ask the phone for. `MainActivity.java` answers.
 
 /// How far shizuku is. Only it can write the settings file.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(serde::Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
 pub enum Shizuku {
+    #[default]
     Missing,
     /// installed, but it has to be started again after every reboot
     Stopped,
@@ -13,40 +15,33 @@ pub enum Shizuku {
     Ready,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+/// Where the installing of roblox is.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Downloading,
+    Checking,
+    Installing,
+}
+
+/// What `MainActivity.state` tells, as json.
+#[derive(serde::Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
 pub struct State {
     /// version of the installed roblox
     pub roblox: Option<String>,
     pub shizuku: Shizuku,
+    /// google play is there and can be opened
+    pub market: bool,
     /// pixels at the top and bottom that belong to the system bars
-    pub bars: (f32, f32),
-    /// how writing the settings went, told once
-    pub written: Option<Result<(), String>>,
-}
-
-impl State {
-    /// One answer per line: roblox, shizuku, both bars, result.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub fn parse(text: &str) -> Self {
-        let mut lines = text.splitn(5, '\n');
-        let mut next = || lines.next().unwrap_or_default();
-        Self {
-            roblox: Some(next()).filter(|v| !v.is_empty()).map(str::to_string),
-            shizuku: match next() {
-                "stopped" => Shizuku::Stopped,
-                "ask" => Shizuku::Ask,
-                "denied" => Shizuku::Denied,
-                "ready" => Shizuku::Ready,
-                _ => Shizuku::Missing,
-            },
-            bars: (next().parse().unwrap_or(0.0), next().parse().unwrap_or(0.0)),
-            written: match next() {
-                "" => None,
-                "ok" => Some(Ok(())),
-                error => Some(Err(error.to_string())),
-            },
-        }
-    }
+    pub top: f32,
+    pub bottom: f32,
+    /// how writing the settings went, told once. "ok" or the reason
+    pub written: Option<String>,
+    pub step: Option<Step>,
+    pub percent: u8,
+    /// why installing did not work, told once
+    pub failed: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -59,7 +54,9 @@ mod real {
     use jni::{JNIEnv, JavaVM};
 
     use super::State;
+    use crate::store::Answer;
 
+    #[derive(Clone)]
     pub struct Phone(pub AndroidApp);
 
     impl Phone {
@@ -84,12 +81,45 @@ mod real {
             self.with(|env, it| env.call_method(it, name, "()V", &[]).map(|_| ()))
         }
 
-        pub fn state(&self) -> Result<State, String> {
+        fn tell(&self, name: &str, what: &str) -> Result<(), String> {
             self.with(|env, it| {
-                let text = env.call_method(it, "state", "()Ljava/lang/String;", &[])?.l()?;
-                let text: String = env.get_string(&JString::from(text))?.into();
-                Ok(State::parse(&text))
+                let what = JObject::from(env.new_string(what)?);
+                env.call_method(it, name, "(Ljava/lang/String;)V", &[JValue::Object(&what)])
+                    .map(|_| ())
             })
+        }
+
+        pub fn state(&self) -> Result<State, String> {
+            let text = self.with(|env, it| {
+                let text = env.call_method(it, "state", "()Ljava/lang/String;", &[])?.l()?;
+                Ok(String::from(env.get_string(&JString::from(text))?))
+            })?;
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        }
+
+        /// Something that loads a page, for a thread that may wait for it.
+        pub fn fetcher(&self) -> impl Fn(&str) -> Answer + Send + 'static {
+            let phone = self.clone();
+            move |url| {
+                // status in the first line, or nothing and the reason
+                let text = phone.with(|env, it| {
+                    let url = JObject::from(env.new_string(url)?);
+                    let text = env
+                        .call_method(
+                            it,
+                            "get",
+                            "(Ljava/lang/String;)Ljava/lang/String;",
+                            &[JValue::Object(&url)],
+                        )?
+                        .l()?;
+                    Ok(String::from(env.get_string(&JString::from(text))?))
+                })?;
+                let (status, body) = text.split_once('\n').unwrap_or_default();
+                match status.parse() {
+                    Ok(status) => Ok((status, body.to_string())),
+                    Err(_) => Err(body.to_string()),
+                }
+            }
         }
 
         pub fn flags(&self) -> Option<String> {
@@ -98,15 +128,16 @@ mod real {
 
         /// Hands the file to shizuku, the result comes with a later state.
         pub fn write_flags(&self, text: &str) -> Result<(), String> {
-            self.with(|env, it| {
-                let text = JObject::from(env.new_string(text)?);
-                env.call_method(it, "writeFlags", "(Ljava/lang/String;)V", &[JValue::Object(&text)])
-                    .map(|_| ())
-            })
+            self.tell("writeFlags", text)
         }
 
         pub fn play(&self) -> Result<(), String> {
             self.call("play")
+        }
+
+        /// Whatever helps with shizuku right now: its page, itself or its question.
+        pub fn fix_shizuku(&self) -> Result<(), String> {
+            self.call("fixShizuku")
         }
 
         /// Back to whatever was open before, we stay ready behind it.
@@ -114,9 +145,22 @@ mod real {
             self.call("leave")
         }
 
-        /// Whatever helps with shizuku right now: its page, itself or its question.
-        pub fn fix_shizuku(&self) -> Result<(), String> {
-            self.call("fixShizuku")
+        pub fn open(&self, address: &str) -> Result<(), String> {
+            self.tell("open", address)
+        }
+
+        /// Downloads, checks and installs roblox. The states tell how it goes.
+        pub fn install(&self, url: &str) -> Result<(), String> {
+            self.tell("install", url)
+        }
+
+        /// The same with a file the user picks.
+        pub fn pick_file(&self) -> Result<(), String> {
+            self.call("pickFile")
+        }
+
+        pub fn cancel_install(&self) -> Result<(), String> {
+            self.call("cancelInstall")
         }
 
         pub fn settings_file(&self) -> Option<std::path::PathBuf> {
@@ -125,7 +169,7 @@ mod real {
     }
 }
 
-/// A pretend phone, `CHEESE_SHIZUKU` says how far its shizuku is.
+/// A pretend phone. `CHEESE_STATE` is what it answers, as json.
 #[cfg(not(target_os = "android"))]
 #[derive(Default)]
 pub struct Phone {
@@ -136,9 +180,18 @@ pub struct Phone {
 #[cfg(not(target_os = "android"))]
 impl Phone {
     pub fn state(&self) -> Result<State, String> {
-        let shizuku = std::env::var("CHEESE_SHIZUKU").unwrap_or("ready".into());
-        let result = if self.written.take() { "ok" } else { "" };
-        Ok(State::parse(&format!("2.750.2046\n{shizuku}\n40\n24\n{result}")))
+        let text = std::env::var("CHEESE_STATE")
+            .unwrap_or(r#"{"roblox":"2.748.1527","shizuku":"ready","top":40,"bottom":24}"#.into());
+        let mut state: State = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        state.written = self.written.take().then(|| "ok".into());
+        Ok(state)
+    }
+
+    pub fn fetcher(&self) -> impl Fn(&str) -> crate::store::Answer + Send + 'static {
+        |url| match url.contains("gl=US") {
+            true => Ok((200, r#"[[["2.750.2046"]]"#.into())),
+            false => Err("no network".into()),
+        }
     }
 
     pub fn flags(&self) -> Option<String> {
@@ -155,11 +208,27 @@ impl Phone {
         Ok(())
     }
 
+    pub fn fix_shizuku(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn leave(&self) -> Result<(), String> {
         Ok(())
     }
 
-    pub fn fix_shizuku(&self) -> Result<(), String> {
+    pub fn open(&self, _address: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn install(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn pick_file(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn cancel_install(&self) -> Result<(), String> {
         Ok(())
     }
 
@@ -174,13 +243,18 @@ mod tests {
 
     #[test]
     fn answers_are_understood() {
-        let s = State::parse("2.750.2046\nready\n96\n63\n");
+        let s: State = serde_json::from_str(
+            r#"{"roblox":"2.750.2046","shizuku":"ready","top":96,"bottom":63,"percent":0}"#,
+        )
+        .unwrap();
         assert_eq!(s.roblox.as_deref(), Some("2.750.2046"));
-        assert_eq!((s.shizuku, s.bars, s.written), (Shizuku::Ready, (96.0, 63.0), None));
-        let s = State::parse("\nstopped\n0\n0\nno room\nleft");
+        assert_eq!((s.shizuku, s.top, s.step), (Shizuku::Ready, 96.0, None));
+        let s: State = serde_json::from_str(
+            r#"{"shizuku":"stopped","step":"downloading","percent":40,"failed":"no room"}"#,
+        )
+        .unwrap();
         assert_eq!((s.roblox, s.shizuku), (None, Shizuku::Stopped));
-        assert_eq!(s.written, Some(Err("no room\nleft".into())));
-        assert_eq!(State::parse("1\nask\n0\n0\nok").written, Some(Ok(())));
-        assert_eq!(State::parse("").shizuku, Shizuku::Missing);
+        assert_eq!((s.step, s.percent), (Some(Step::Downloading), 40));
+        assert_eq!(s.failed.as_deref(), Some("no room"));
     }
 }

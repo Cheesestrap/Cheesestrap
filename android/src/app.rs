@@ -1,10 +1,15 @@
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::flags::Graphics;
 use crate::phone::{Phone, Shizuku, State};
+use crate::store::{self, Found, Next};
 
 /// Shizuku starts a process of its own for writing, old phones take a while.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The app can stay open behind others for days, the news should not be as old.
+const NEWS: Duration = Duration::from_secs(60 * 60);
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
@@ -28,6 +33,10 @@ pub struct App {
     /// Waiting for shizuku since then, roblox starts afterwards.
     writing: Option<Instant>,
     looked: Option<Instant>,
+    /// What the stores said, `None` while they are still being asked.
+    pub found: Option<Result<Found, String>>,
+    asking: Option<Receiver<Result<Found, String>>>,
+    asked: Instant,
     pub logo: Option<egui::TextureHandle>,
 }
 
@@ -38,16 +47,21 @@ impl App {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             phone,
-            state: State::parse(""),
+            state: State::default(),
             graphics: saved.graphics,
             applied: true,
             note: None,
             writing: None,
             looked: None,
+            found: None,
+            asking: None,
+            asked: Instant::now(),
             logo: None,
-        }
+        };
+        app.ask_stores();
+        app
     }
 
     pub fn busy(&self) -> bool {
@@ -65,14 +79,24 @@ impl App {
             Err(e) => self.note = Some(Note::Bad(e)),
         }
         self.applied = self.graphics.change(self.phone.flags().as_deref()).is_none();
+        if let Some(why) = self.state.failed.take() {
+            self.note = Some(Note::Bad(why));
+        }
+        if let Some(answer) = self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.found = Some(answer);
+            self.asking = None;
+        }
+        if self.asked.elapsed() > NEWS && self.state.step.is_none() {
+            self.ask_stores();
+        }
 
         let Some(since) = self.writing else { return };
         match self.state.written.take() {
-            Some(Ok(())) => {
+            Some(how) if how == "ok" => {
                 self.writing = None;
                 self.start_roblox();
             }
-            Some(Err(e)) => self.fail(format!("the settings were not saved: {e}")),
+            Some(why) => self.fail(format!("the settings were not saved: {why}")),
             None if since.elapsed() > PATIENCE => self.fail("shizuku did not answer.".into()),
             None => {}
         }
@@ -114,16 +138,31 @@ impl App {
         }
     }
 
+    /// Looks for a newer roblox, in the background.
+    pub fn ask_stores(&mut self) {
+        let (tx, rx) = channel();
+        let get = self.phone.fetcher();
+        self.found = None;
+        self.asking = Some(rx);
+        self.asked = Instant::now();
+        std::thread::spawn(move || tx.send(store::look(get)));
+    }
+
+    pub fn next(&self) -> Option<Next> {
+        let found = self.found.as_ref()?.as_ref().ok()?;
+        Some(found.next(self.state.roblox.as_deref(), self.state.market))
+    }
+
+    /// Tells the phone something and shows when it does not listen.
+    pub fn tell(&mut self, f: impl FnOnce(&Phone) -> Result<(), String>) {
+        self.note = f(&self.phone).err().map(Note::Bad);
+        self.looked = None;
+    }
+
     fn start_roblox(&mut self) {
         self.note = match self.phone.play() {
             Ok(()) => None,
             Err(e) => Some(Note::Bad(format!("roblox did not start: {e}"))),
         };
-    }
-
-    pub fn fix_shizuku(&mut self) {
-        if let Err(e) = self.phone.fix_shizuku() {
-            self.note = Some(Note::Bad(e));
-        }
     }
 }

@@ -2,8 +2,20 @@
 
 Early. There is no release yet, and it has only been tried on one phone.
 
-It sets the graphics settings Roblox allows for local use and starts Roblox with
-them. Roblox itself is not changed, and it has to be installed already.
+It installs Roblox, tells when there is a newer one, sets the graphics settings
+Roblox allows for local use and starts Roblox with them. Roblox itself is not
+changed.
+
+## Where Roblox comes from
+
+- Google Play, where it has Roblox. Not every country does
+- otherwise Aptoide, which is usually some weeks behind
+- otherwise a file the user downloaded, `.apk`, `.apkm` and `.xapk` work
+
+Nothing is installed unless Roblox signed it.
+[Installer.java](app/src/main/java/io/github/cheesestrap/app/Installer.java) has
+the fingerprints, Roblox publishes the same ones in its
+[assetlinks.json](https://www.roblox.com/.well-known/assetlinks.json).
 
 ## Shizuku
 

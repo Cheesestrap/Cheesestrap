@@ -1,0 +1,327 @@
+package io.github.cheesestrap.app;
+
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.net.Uri;
+import android.os.Build;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+import javax.net.ssl.HttpsURLConnection;
+
+/** Gets roblox onto the phone, from a store or from a file the user has. */
+class Installer {
+    /**
+     * The keys roblox signs its app with, sha256 of the certificates. They are
+     * also in https://www.roblox.com/.well-known/assetlinks.json
+     */
+    private static final List<String> ROBLOX_KEYS = Arrays.asList(
+            "2bebd189e8d3106401347056c93d045b61e20e22d0c3cbed85474aeb00a3d12a",
+            "44932ea35a17a267372d71b54d1a0cb3da0dca5113e94406ae2fe18090ba1477");
+    /** As they are written in the names of split files. */
+    private static final List<String> ABIS =
+            Arrays.asList("arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86");
+    private static final String DONE = "io.github.cheesestrap.app.INSTALLED";
+
+    private final MainActivity activity;
+    private final File dir;
+
+    // what the window shows
+    volatile String step;
+    volatile int percent;
+    private String failed;
+
+    /** Grows with every start and every cancel, older work notices and stops. */
+    private int run;
+    private int session = -1;
+
+    private static class Cancelled extends IOException {
+    }
+
+    Installer(MainActivity activity) {
+        this.activity = activity;
+        dir = new File(activity.getCacheDir(), "roblox");
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                result(intent);
+            }
+        };
+        IntentFilter filter = new IntentFilter(DONE);
+        if (Build.VERSION.SDK_INT >= 33) {
+            activity.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            activity.registerReceiver(receiver, filter);
+        }
+    }
+
+    synchronized String takeFailed() {
+        String why = failed;
+        failed = null;
+        return why;
+    }
+
+    private interface Source {
+        void save(File to, int run) throws IOException;
+    }
+
+    void fromStore(String url) {
+        start("downloading", (to, run) -> download(url, to, run));
+    }
+
+    void fromFile(Uri uri) {
+        start("checking", (to, run) -> {
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("the file cannot be opened");
+                copy(in, to, 0, run);
+            }
+        });
+    }
+
+    synchronized void cancel() {
+        run++;
+        step = null;
+        if (session >= 0) {
+            try {
+                activity.getPackageManager().getPackageInstaller().abandonSession(session);
+            } catch (RuntimeException e) {
+                // it was already over
+            }
+            session = -1;
+        }
+    }
+
+    private synchronized void start(String first, Source source) {
+        if (step != null) return;
+        int mine = ++run;
+        step = first;
+        percent = 0;
+        new Thread(() -> {
+            try {
+                clean();
+                if (!dir.mkdirs()) throw new IOException("there is no room to work in");
+                File file = new File(dir, "file");
+                source.save(file, mine);
+                go(mine, "checking");
+                List<File> apks = unpack(file, mine);
+                check(apks.get(0));
+                go(mine, "installing");
+                commit(apks, mine);
+            } catch (Cancelled e) {
+                // the user knows
+            } catch (Exception e) {
+                fail(mine, String.valueOf(e.getMessage()));
+            } finally {
+                synchronized (this) {
+                    if (mine == run) clean();
+                }
+            }
+        }).start();
+    }
+
+    private synchronized void go(int mine, String next) throws Cancelled {
+        if (mine != run) throw new Cancelled();
+        step = next;
+    }
+
+    private synchronized void fail(int mine, String why) {
+        if (mine != run) return;
+        step = null;
+        failed = "roblox was not installed: " + why;
+    }
+
+    private void clean() {
+        File[] files = dir.listFiles();
+        if (files != null) for (File file : files) file.delete();
+        dir.delete();
+    }
+
+    private void download(String url, File to, int mine) throws IOException {
+        HttpsURLConnection web = (HttpsURLConnection) new URL(url).openConnection();
+        web.setConnectTimeout(20000);
+        web.setReadTimeout(30000);
+        try {
+            if (web.getResponseCode() != 200) {
+                throw new IOException("the store answered " + web.getResponseCode());
+            }
+            long size = web.getContentLengthLong();
+            try (InputStream in = web.getInputStream()) {
+                long got = copy(in, to, size, mine);
+                if (size > 0 && got != size) throw new IOException("the download broke off");
+            }
+        } finally {
+            web.disconnect();
+        }
+    }
+
+    private long copy(InputStream in, File to, long size, int mine) throws IOException {
+        long done = 0;
+        byte[] part = new byte[1 << 16];
+        try (OutputStream out = new FileOutputStream(to)) {
+            for (int n; (n = in.read(part)) > 0; ) {
+                out.write(part, 0, n);
+                done += n;
+                if (size > 0) percent = (int) (done * 100 / size);
+                synchronized (this) {
+                    if (mine != run) throw new Cancelled();
+                }
+            }
+        }
+        return done;
+    }
+
+    /**
+     * The files to install, the main one first. A plain apk is already that,
+     * apkm and xapk are zips with one apk for every part.
+     */
+    private List<File> unpack(File file, int mine) throws IOException {
+        List<File> apks = new ArrayList<>();
+        try (ZipFile zip = new ZipFile(file)) {
+            if (zip.getEntry("AndroidManifest.xml") != null) {
+                apks.add(file);
+                return apks;
+            }
+            List<? extends ZipEntry> all = Collections.list(zip.entries());
+            String abi = bestAbi(all);
+            for (ZipEntry entry : all) {
+                String name = entry.getName();
+                if (!name.endsWith(".apk") || name.contains("/")) continue;
+                String forAbi = abiOf(name);
+                if (forAbi != null && !forAbi.equals(abi)) continue;
+                // never a name out of the zip
+                File apk = new File(dir, apks.size() + ".apk");
+                try (InputStream in = zip.getInputStream(entry)) {
+                    copy(in, apk, 0, mine);
+                }
+                boolean main = name.equals("base.apk") || name.equals(MainActivity.ROBLOX + ".apk");
+                apks.add(main ? 0 : apks.size(), apk);
+            }
+        } catch (java.util.zip.ZipException e) {
+            throw new IOException("this is not an app");
+        }
+        if (apks.isEmpty()) throw new IOException("there is no app in this file");
+        return apks;
+    }
+
+    private static String abiOf(String name) {
+        for (String abi : ABIS) {
+            if (name.contains(abi)) return abi;
+        }
+        return null;
+    }
+
+    private static String bestAbi(List<? extends ZipEntry> all) {
+        for (String abi : Build.SUPPORTED_ABIS) {
+            String wanted = abi.replace('-', '_');
+            for (ZipEntry entry : all) {
+                if (wanted.equals(abiOf(entry.getName()))) return wanted;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Android verifies the signature while it reads the file, we only have to
+     * see whose it is. The other parts need the same one or android refuses.
+     */
+    @SuppressWarnings("deprecation")
+    private void check(File apk) throws Exception {
+        int flags = PackageManager.GET_SIGNATURES;
+        if (Build.VERSION.SDK_INT >= 28) flags |= PackageManager.GET_SIGNING_CERTIFICATES;
+        PackageInfo info = activity.getPackageManager().getPackageArchiveInfo(apk.getPath(), flags);
+        if (info == null) throw new IOException("the file is broken or not an app");
+        if (!MainActivity.ROBLOX.equals(info.packageName)) throw new IOException("this is not roblox");
+        Signature[] signers = info.signatures;
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+            signers = info.signingInfo.getApkContentsSigners();
+        }
+        if (signers == null || signers.length != 1 || !ROBLOX_KEYS.contains(sha256(signers[0]))) {
+            throw new IOException("it is a fake, roblox did not sign it");
+        }
+    }
+
+    private static String sha256(Signature signer) throws Exception {
+        StringBuilder text = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())) {
+            text.append(String.format("%02x", b));
+        }
+        return text.toString();
+    }
+
+    private void commit(List<File> apks, int mine) throws IOException {
+        PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(MainActivity.ROBLOX);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // only counts for updates of what we installed ourselves
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        int id = installer.createSession(params);
+        synchronized (this) {
+            if (mine != run) {
+                installer.abandonSession(id);
+                throw new Cancelled();
+            }
+            session = id;
+        }
+        try (PackageInstaller.Session it = installer.openSession(id)) {
+            for (int i = 0; i < apks.size(); i++) {
+                File apk = apks.get(i);
+                try (InputStream in = new FileInputStream(apk);
+                     OutputStream out = it.openWrite(i + ".apk", 0, apk.length())) {
+                    byte[] part = new byte[1 << 16];
+                    for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+                    it.fsync(out);
+                }
+            }
+            Intent done = new Intent(DONE).setPackage(activity.getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            // android fills in how it went
+            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+            it.commit(PendingIntent.getBroadcast(activity, id, done, flags).getIntentSender());
+        } catch (SecurityException e) {
+            // cancelled while it was being filled
+            throw new Cancelled();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private synchronized void result(Intent intent) {
+        if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != session) return;
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS,
+                PackageInstaller.STATUS_FAILURE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent ask = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (ask != null) activity.startActivity(ask);
+            return;
+        }
+        session = -1;
+        step = null;
+        if (status != PackageInstaller.STATUS_SUCCESS
+                && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+            failed = "roblox was not installed: "
+                    + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        }
+    }
+}
