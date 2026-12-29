@@ -95,7 +95,7 @@ jobs:
       - name: Build two to try the self update
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/android'
         env:
-          CHEESE_HOME: http://localhost:8000
+          CHEESE_HOME: http://10.0.2.2:8000
           CHEESE_EMULATOR: 1
           CHEESE_KEY: ""
         run: |

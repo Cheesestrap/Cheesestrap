@@ -8,9 +8,8 @@ mkdir -p shots
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
 version() { adb shell dumpsys package $app | grep -m1 -oE 'versionName=[0-9.]+' | cut -d= -f2; }
 
-python3 -m http.server 8000 --directory "$1" &
-trap 'kill %1' EXIT
-adb reverse tcp:8000 tcp:8000
+python3 "$(dirname "$0")/try-server.py" "$1" > server.log 2>&1 &
+trap 'kill %1; cat server.log' EXIT
 
 # that one can have another key
 adb uninstall $app
@@ -51,6 +50,7 @@ sleep 5
 shot 7-updated
 echo "after: $(version), android asked: $asked"
 [ "$(version)" = 99.0.0 ]
+grep "sent the rest" server.log
 
 # and it still runs
 adb shell am start -W -n $app/.MainActivity

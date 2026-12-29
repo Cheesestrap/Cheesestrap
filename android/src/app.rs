@@ -15,6 +15,9 @@ const NEWS: Duration = Duration::from_secs(60 * 60);
 /// The internet often comes back a moment after the app was opened.
 const RETRY: Duration = Duration::from_secs(15);
 
+/// A question from before the internet came back can hang for minutes.
+const STUCK: Duration = Duration::from_secs(45);
+
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
 struct Saved {
@@ -119,14 +122,23 @@ impl App {
         if let Some(answer) = self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.news = Some(answer);
             self.asking = None;
+            self.asked = Instant::now();
         }
         if let Some(version) = self.asking_newer.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.newer = Some(version);
         }
-        let failed = self.news.as_ref().is_some_and(|news| news.offer.is_err());
-        let old = self.asked.elapsed() > if failed { RETRY } else { NEWS }
-            || self.asked_about != self.state.roblox;
-        if old && self.state.step.is_none() {
+        if self.asked_about != self.state.roblox {
+            // what they said was about another version
+            self.news = None;
+            self.ask_stores();
+        }
+        let wait = match &self.news {
+            _ if self.asking.is_some() => STUCK,
+            Some(News { offer: Err(_), .. }) => RETRY,
+            _ => NEWS,
+        };
+        // the old answer stays until there is a new one
+        if self.asked.elapsed() > wait && self.state.step.is_none() {
             self.ask_stores();
         }
 
@@ -189,7 +201,6 @@ impl App {
         let get = self.phone.fetcher();
         let State { abi, roblox, .. } = self.phone.state().unwrap_or_default();
         self.asked_about = roblox.clone();
-        self.news = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
         // on their own, roblox should not have to wait for github

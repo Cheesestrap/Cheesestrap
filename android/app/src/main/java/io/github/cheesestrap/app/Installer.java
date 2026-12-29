@@ -7,6 +7,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.os.Build;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -16,6 +17,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,6 +58,18 @@ class Installer {
 
     private static class Cancelled extends IOException {
     }
+
+    /** Asking again would not help. */
+    private static class Refused extends IOException {
+        Refused(String why) {
+            super(why);
+        }
+    }
+
+    /** How often a download may break off without getting any further. */
+    private static final int TRIES = 6;
+    /** Which file the server is sending, to get the rest of the same one. */
+    private String etag;
 
     Installer(MainActivity activity) {
         this.activity = activity;
@@ -141,28 +155,71 @@ class Installer {
         dir.delete();
     }
 
+    /** Goes on where it broke off, phones lose their internet all the time. */
     private void download(String url, File to, int mine) throws IOException {
+        etag = null;
+        for (int left = TRIES; ; ) {
+            long had = to.length();
+            try {
+                load(url, to, mine);
+                return;
+            } catch (Cancelled | Refused e) {
+                throw e;
+            } catch (IOException e) {
+                // one that gets further each time may take as long as it likes
+                if (to.length() > had) left = TRIES;
+                if (--left == 0) {
+                    if (e instanceof UnknownHostException) {
+                        throw new IOException("there is no internet");
+                    }
+                    throw new IOException("the download broke off: " + e.getMessage());
+                }
+            }
+            SystemClock.sleep(3000);
+            go(mine, "downloading");
+        }
+    }
+
+    private void load(String url, File to, int mine) throws IOException {
         HttpURLConnection web = (HttpURLConnection) new URL(url).openConnection();
         web.setConnectTimeout(20000);
         web.setReadTimeout(30000);
+        web.setRequestProperty("Accept-Encoding", "identity");
+        long have = to.length();
+        if (have > 0 && etag != null) {
+            web.setRequestProperty("Range", "bytes=" + have + "-");
+            // the whole file when it is another one by now
+            web.setRequestProperty("If-Range", etag);
+        }
         try {
-            if (web.getResponseCode() != 200) {
-                throw new IOException("the server answered " + web.getResponseCode());
+            int status = web.getResponseCode();
+            if (status != 206) have = 0;
+            if (status == 416) {
+                to.delete();
+                throw new IOException("the rest is not there");
             }
+            if (status != 200 && status != 206) {
+                throw new Refused("the server answered " + status);
+            }
+            etag = web.getHeaderField("ETag");
+            // weak ones say nothing about the single bytes
+            if (etag != null && etag.startsWith("W/")) etag = null;
             long size = web.getContentLengthLong();
+            if (size > 0) size += have;
             try (InputStream in = web.getInputStream()) {
-                long got = copy(in, to, size, mine);
-                if (size > 0 && got != size) throw new IOException("the download broke off");
+                long got = copy(in, to, have, size, mine);
+                if (size > 0 && got != size) throw new IOException("a part is missing");
             }
         } finally {
             web.disconnect();
         }
     }
 
-    private long copy(InputStream in, File to, long size, int mine) throws IOException {
-        long done = 0;
+    private long copy(InputStream in, File to, long from, long size, int mine)
+            throws IOException {
+        long done = from;
         byte[] part = new byte[1 << 16];
-        try (OutputStream out = new FileOutputStream(to)) {
+        try (OutputStream out = new FileOutputStream(to, from > 0)) {
             for (int n; (n = in.read(part)) > 0; ) {
                 out.write(part, 0, n);
                 done += n;
@@ -198,7 +255,7 @@ class Installer {
                 // never a name out of the zip
                 File apk = new File(dir, apks.size() + ".apk");
                 try (InputStream in = zip.getInputStream(entry)) {
-                    copy(in, apk, 0, mine);
+                    copy(in, apk, 0, 0, mine);
                 }
                 boolean main = name.equals("base.apk") || name.equals(MainActivity.ROBLOX + ".apk");
                 apks.add(main ? 0 : apks.size(), apk);

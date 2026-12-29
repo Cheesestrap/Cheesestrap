@@ -322,7 +322,10 @@ impl App {
             }
         });
         match press {
-            Some(Press::Ask) => self.ask_stores(),
+            Some(Press::Ask) => {
+                self.news = None;
+                self.ask_stores();
+            }
             Some(Press::Play) => self.play(),
             Some(Press::Cancel) => self.tell(|p| p.cancel_install()),
             None => {}
