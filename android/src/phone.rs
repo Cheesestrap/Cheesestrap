@@ -109,6 +109,11 @@ mod real {
             self.call("play")
         }
 
+        /// Back to whatever was open before, we stay ready behind it.
+        pub fn leave(&self) -> Result<(), String> {
+            self.call("leave")
+        }
+
         /// Whatever helps with shizuku right now: its page, itself or its question.
         pub fn fix_shizuku(&self) -> Result<(), String> {
             self.call("fixShizuku")
@@ -147,6 +152,10 @@ impl Phone {
     }
 
     pub fn play(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn leave(&self) -> Result<(), String> {
         Ok(())
     }
 

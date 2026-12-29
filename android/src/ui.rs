@@ -21,6 +21,10 @@ pub fn style(ctx: &egui::Context) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.look();
+        // the window gets the back key, android does nothing with it on its own
+        if ui.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
+            let _ = self.phone.leave();
+        }
         let ppp = ui.ctx().pixels_per_point();
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::PANEL);

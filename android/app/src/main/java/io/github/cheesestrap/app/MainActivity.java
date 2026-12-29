@@ -54,6 +54,10 @@ public class MainActivity extends NativeActivity {
         startActivity(start);
     }
 
+    public void leave() {
+        moveTaskToBack(true);
+    }
+
     /** Does whatever comes next on the way to a working shizuku. */
     public void fixShizuku() {
         switch (shizuku()) {
