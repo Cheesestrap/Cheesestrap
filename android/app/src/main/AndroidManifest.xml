@@ -10,7 +10,6 @@
     <queries>
         <package android:name="com.roblox.client" />
         <package android:name="moe.shizuku.privileged.api" />
-        <package android:name="com.android.vending" />
     </queries>
 
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />

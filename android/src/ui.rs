@@ -2,13 +2,11 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Strok
 
 use crate::app::{App, Note};
 use crate::phone::{Shizuku, Step};
-use crate::store::Next;
 use crate::theme;
 
 const SIDE: f32 = 16.0;
 /// Everything that can be pressed is at least this high.
 const TOUCH: f32 = 48.0;
-const APKMIRROR: &str = "https://www.apkmirror.com/apk/roblox-corporation/roblox/";
 
 pub fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -186,10 +184,7 @@ fn progress(ui: &mut Ui, step: Step, percent: u8) {
 /// What was pressed in the roblox box.
 enum Press {
     Ask,
-    NoPlay,
-    Open(&'static str),
-    Install(String),
-    Pick,
+    Play,
     Cancel,
 }
 
@@ -237,11 +232,6 @@ impl App {
     }
 
     fn roblox(&mut self, ui: &mut Ui) {
-        let next = self.next();
-        let newest = match &self.found {
-            Some(Ok(found)) => found.newest.clone().unwrap_or("a newer one".into()),
-            _ => String::new(),
-        };
         let mut press = None;
         panel(ui, "roblox", |ui| {
             match &self.state.roblox {
@@ -261,49 +251,29 @@ impl App {
                 }
                 return;
             }
-            let updating = self.state.roblox.is_some();
-            match (next, &self.found) {
-                (_, None) => hint(ui, "looking for updates..."),
-                (_, Some(Err(why))) => {
+            let installed = self.state.roblox.is_some();
+            match (&self.found, self.update()) {
+                (None, _) => hint(ui, "looking for the newest one..."),
+                (Some(Err(why)), _) => {
                     hint(ui, &format!("could not look for updates: {why}"));
                     if button(ui, "try again") {
                         press = Some(Press::Ask);
                     }
                 }
-                (None | Some(Next::Nothing), _) => hint(ui, "up to date"),
-                (Some(Next::Play), _) => {
-                    hint(ui, &format!("{newest} is on google play."));
-                    if button(ui, "open google play") {
-                        press = Some(Press::Open("market://details?id=com.roblox.client"));
-                    }
-                    if button(ui, "it is not there") {
-                        press = Some(Press::NoPlay);
-                    }
-                }
-                (Some(Next::Download(offer)), _) => {
-                    let mb = offer.size / 1_000_000;
-                    hint(ui, &format!("{} from aptoide, {mb} MB. only installed if roblox signed it.", offer.version));
-                    if button(ui, if updating { "update" } else { "install" }) {
-                        press = Some(Press::Install(offer.url));
-                    }
-                }
-                (Some(Next::File), _) => {
-                    hint(ui, &format!("{newest} is out. download it from apkmirror, then pick the file. only installed if roblox signed it."));
-                    if button(ui, "open apkmirror") {
-                        press = Some(Press::Open(APKMIRROR));
-                    }
-                    if button(ui, "pick the file") {
-                        press = Some(Press::Pick);
+                (_, None) => hint(ui, "up to date"),
+                (_, Some(offer)) => {
+                    let (version, store, mb) = (&offer.version, offer.store, offer.size / 1_000_000);
+                    let what = if installed { "is out" } else { "is the newest one" };
+                    hint(ui, &format!("{version} {what}, {mb} MB from {store}. it is only installed if roblox signed it."));
+                    if installed && button(ui, "play without updating") {
+                        press = Some(Press::Play);
                     }
                 }
             }
         });
         match press {
             Some(Press::Ask) => self.ask_stores(),
-            Some(Press::NoPlay) => self.no_play = true,
-            Some(Press::Open(address)) => self.tell(|p| p.open(address)),
-            Some(Press::Install(url)) => self.tell(|p| p.install(&url)),
-            Some(Press::Pick) => self.tell(|p| p.pick_file()),
+            Some(Press::Play) => self.play(),
             Some(Press::Cancel) => self.tell(|p| p.cancel_install()),
             None => {}
         }
@@ -384,7 +354,16 @@ impl App {
     }
 
     fn play_button(&mut self, ui: &mut Ui, rect: Rect) {
-        let ready = self.state.roblox.is_some() && !self.busy() && self.state.step.is_none();
+        let installed = self.state.roblox.is_some();
+        let update = self.update().is_some();
+        let text = match (self.busy(), self.state.step) {
+            (true, _) => "starting...",
+            (_, Some(_)) => "installing...",
+            _ if !installed => "install roblox",
+            _ if update => "update and play",
+            _ => "play roblox",
+        };
+        let ready = !self.busy() && self.state.step.is_none() && (installed || update);
         let press = ui.interact(rect, ui.id().with("play"), Sense::click());
         let (fill, ink) = match (ready, press.is_pointer_button_down_on()) {
             (false, _) => (theme::BUTTON, theme::DIM),
@@ -395,12 +374,12 @@ impl App {
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            if self.busy() { "starting..." } else { "play roblox" },
+            text,
             FontId::monospace(17.0),
             ink,
         );
         if ready && press.clicked() {
-            self.play();
+            self.go();
         }
     }
 }

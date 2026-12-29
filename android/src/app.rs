@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::flags::Graphics;
 use crate::phone::{Phone, Shizuku, State};
-use crate::store::{self, Found, Next};
+use crate::store::{self, Offer};
 
 /// Shizuku starts a process of its own for writing, old phones take a while.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -34,11 +34,11 @@ pub struct App {
     writing: Option<Instant>,
     looked: Option<Instant>,
     /// What the stores said, `None` while they are still being asked.
-    pub found: Option<Result<Found, String>>,
-    asking: Option<Receiver<Result<Found, String>>>,
+    pub found: Option<Result<Offer, String>>,
+    asking: Option<Receiver<Result<Offer, String>>>,
     asked: Instant,
-    /// google play turned out not to have it
-    pub no_play: bool,
+    /// An update is on its way, roblox starts afterwards.
+    then_play: bool,
     pub logo: Option<egui::TextureHandle>,
 }
 
@@ -60,7 +60,7 @@ impl App {
             found: None,
             asking: None,
             asked: Instant::now(),
-            no_play: false,
+            then_play: false,
             logo: None,
         };
         app.ask_stores();
@@ -82,8 +82,14 @@ impl App {
             Err(e) => self.note = Some(Note::Bad(e)),
         }
         self.applied = self.graphics.change(self.phone.flags().as_deref()).is_none();
-        if let Some(why) = self.state.failed.take() {
-            self.note = Some(Note::Bad(why));
+        match self.state.installed.take() {
+            Some(how) if how == "ok" => {
+                if std::mem::take(&mut self.then_play) {
+                    self.play();
+                }
+            }
+            Some(why) => self.note = Some(Note::Bad(format!("roblox was not installed: {why}"))),
+            None => {}
         }
         if let Some(answer) = self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.found = Some(answer);
@@ -145,16 +151,26 @@ impl App {
     pub fn ask_stores(&mut self) {
         let (tx, rx) = channel();
         let get = self.phone.fetcher();
-        let country = self.phone.state().unwrap_or_default().country;
+        let abis = self.phone.state().unwrap_or_default().abis;
         self.found = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
-        std::thread::spawn(move || tx.send(store::look(get, &country)));
+        std::thread::spawn(move || tx.send(store::look(get, &abis)));
     }
 
-    pub fn next(&self) -> Option<Next> {
-        let found = self.found.as_ref()?.as_ref().ok()?;
-        Some(found.next(self.state.roblox.as_deref(), self.state.market && !self.no_play))
+    /// The roblox to install, when there is a newer one or none yet.
+    pub fn update(&self) -> Option<&Offer> {
+        let offer = self.found.as_ref()?.as_ref().ok()?;
+        offer.helps(self.state.roblox.as_deref()).then_some(offer)
+    }
+
+    /// The big button: installs, updates or just plays.
+    pub fn go(&mut self) {
+        let Some(url) = self.update().map(|offer| offer.url.clone()) else {
+            return self.play();
+        };
+        self.then_play = self.state.roblox.is_some();
+        self.tell(|p| p.install(&url));
     }
 
     /// Tells the phone something and shows when it does not listen.

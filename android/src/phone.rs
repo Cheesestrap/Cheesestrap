@@ -31,10 +31,8 @@ pub struct State {
     /// version of the installed roblox
     pub roblox: Option<String>,
     pub shizuku: Shizuku,
-    /// google play is there and can be opened
-    pub market: bool,
-    /// two letters, empty when the phone does not know
-    pub country: String,
+    /// the processors its apps can be made for, best first
+    pub abis: String,
     /// pixels at the top and bottom that belong to the system bars
     pub top: f32,
     pub bottom: f32,
@@ -42,8 +40,8 @@ pub struct State {
     pub written: Option<String>,
     pub step: Option<Step>,
     pub percent: u8,
-    /// why installing did not work, told once
-    pub failed: Option<String>,
+    /// how installing went, told once. "ok" or the reason
+    pub installed: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -100,18 +98,19 @@ mod real {
         }
 
         /// Something that loads a page, for a thread that may wait for it.
-        pub fn fetcher(&self) -> impl Fn(&str) -> Answer + Send + 'static {
+        pub fn fetcher(&self) -> impl Fn(&str, &str) -> Answer + Send + 'static {
             let phone = self.clone();
-            move |url| {
+            move |url, headers| {
                 // status in the first line, or nothing and the reason
                 let text = phone.with(|env, it| {
                     let url = JObject::from(env.new_string(url)?);
+                    let headers = JObject::from(env.new_string(headers)?);
                     let text = env
                         .call_method(
                             it,
                             "get",
-                            "(Ljava/lang/String;)Ljava/lang/String;",
-                            &[JValue::Object(&url)],
+                            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                            &[JValue::Object(&url), JValue::Object(&headers)],
                         )?
                         .l()?;
                     Ok(String::from(env.get_string(&JString::from(text))?))
@@ -147,18 +146,9 @@ mod real {
             self.call("leave")
         }
 
-        pub fn open(&self, address: &str) -> Result<(), String> {
-            self.tell("open", address)
-        }
-
         /// Downloads, checks and installs roblox. The states tell how it goes.
         pub fn install(&self, url: &str) -> Result<(), String> {
             self.tell("install", url)
-        }
-
-        /// The same with a file the user picks.
-        pub fn pick_file(&self) -> Result<(), String> {
-            self.call("pickFile")
         }
 
         pub fn cancel_install(&self) -> Result<(), String> {
@@ -189,10 +179,17 @@ impl Phone {
         Ok(state)
     }
 
-    pub fn fetcher(&self) -> impl Fn(&str) -> crate::store::Answer + Send + 'static {
-        |url| match url.contains("gl=US") {
-            true => Ok((200, r#"[[["2.750.2046"]]"#.into())),
-            false => Err("no network".into()),
+    pub fn fetcher(&self) -> impl Fn(&str, &str) -> crate::store::Answer + Send + 'static {
+        |url, _| {
+            let file = r#"{"vername":"2.750.2046","filesize":154656406,
+                "malware":{"rank":"TRUSTED"},"path":"https://pool.apk.aptoide.com/x"}"#;
+            match url.contains("aptoide") {
+                true if url.contains("getMeta") => {
+                    Ok((200, format!(r#"{{"data":{{"file":{file}}}}}"#)))
+                }
+                true => Ok((200, format!(r#"{{"list":[{{"id":1,"file":{file}}}]}}"#))),
+                false => Err("no network".into()),
+            }
         }
     }
 
@@ -218,15 +215,7 @@ impl Phone {
         Ok(())
     }
 
-    pub fn open(&self, _address: &str) -> Result<(), String> {
-        Ok(())
-    }
-
     pub fn install(&self, _url: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    pub fn pick_file(&self) -> Result<(), String> {
         Ok(())
     }
 
@@ -252,11 +241,11 @@ mod tests {
         assert_eq!(s.roblox.as_deref(), Some("2.750.2046"));
         assert_eq!((s.shizuku, s.top, s.step), (Shizuku::Ready, 96.0, None));
         let s: State = serde_json::from_str(
-            r#"{"shizuku":"stopped","step":"downloading","percent":40,"failed":"no room"}"#,
+            r#"{"shizuku":"stopped","step":"downloading","percent":40,"installed":"no room"}"#,
         )
         .unwrap();
         assert_eq!((s.roblox, s.shizuku), (None, Shizuku::Stopped));
         assert_eq!((s.step, s.percent), (Some(Step::Downloading), 40));
-        assert_eq!(s.failed.as_deref(), Some("no room"));
+        assert_eq!(s.installed.as_deref(), Some("no room"));
     }
 }

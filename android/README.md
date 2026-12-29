@@ -8,9 +8,10 @@ changed.
 
 ## Where Roblox comes from
 
-- Google Play, where it has Roblox. Not every country does
-- otherwise Aptoide, which is usually some weeks behind
-- otherwise a file the user downloaded, `.apk`, `.apkm` and `.xapk` work
+Cheesestrap asks APKPure for the newest version, the way
+[Mocktail](https://github.com/komaruworld/mocktail) does, and downloads it from
+there. When APKPure is down it takes the one Aptoide has, usually some weeks
+older. Android asks once whether Cheesestrap may install apps.
 
 Nothing is installed unless Roblox signed it.
 [Installer.java](app/src/main/java/io/github/cheesestrap/app/Installer.java) has
