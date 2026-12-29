@@ -1,6 +1,7 @@
 //! Finds the newest roblox for this phone and where to download it.
 //!
-//! Roblox itself does not say, its own version service has nothing for android.
+//! Roblox itself tells whether an installed version is still good enough, but
+//! not which one is the newest or where to get it.
 //! APKPure's app has a service that knows the newest one within a day or so,
 //! mocktail asks it the same way. Aptoide is there for when that one is down,
 //! it is usually some weeks behind. Whatever a store claims, `Installer.java`
@@ -8,6 +9,9 @@
 
 use serde_json::Value;
 
+/// Knows only versions that were really out, it is fine with all others.
+const ROBLOX: &str =
+    "https://clientsettings.roblox.com/v1/mobile-client-version?appVersion=AppAndroidV";
 const APKPURE: &str =
     "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.roblox.client";
 /// Without these it does not answer, the processor comes after them. With
@@ -34,6 +38,24 @@ impl Offer {
     pub fn helps(&self, installed: Option<&str>) -> bool {
         installed.is_none_or(|have| newer(&self.version, have))
     }
+}
+
+/// What roblox thinks of the installed version.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Verdict {
+    #[serde(rename = "None")]
+    Fine,
+    /// there is a newer one, but this one still works
+    Recommended,
+    /// too old to play with
+    Required,
+}
+
+/// `None` when it did not answer.
+pub fn ask_roblox(get: impl Fn(&str, &str) -> Answer, installed: &str) -> Option<Verdict> {
+    let (200, text) = get(&format!("{ROBLOX}{installed}"), "").ok()? else { return None };
+    let answer: Value = serde_json::from_str(&text).ok()?;
+    serde_json::from_value(answer["data"]["UpgradeAction"].clone()).ok()
 }
 
 /// `get` loads an address with some headers, `abi` is the best the phone can run.
@@ -275,6 +297,24 @@ mod tests {
         assert_eq!(store(false, false), Err("the store answered 503".into()));
     }
 
+    #[test]
+    fn roblox_says_how_old_is_too_old() {
+        let says = |text: &'static str| {
+            ask_roblox(
+                |url, _| {
+                    assert!(url.ends_with("=AppAndroidV2.749.1427"));
+                    Ok((200, text.into()))
+                },
+                "2.749.1427",
+            )
+        };
+        assert_eq!(says(r#"{"data":{"UpgradeAction":"None"}}"#), Some(Verdict::Fine));
+        assert_eq!(says(r#"{"data":{"UpgradeAction":"Required"}}"#), Some(Verdict::Required));
+        assert_eq!(says(r#"{"data":{"UpgradeAction":"Whatever"}}"#), None);
+        assert_eq!(says("<html>"), None);
+        assert_eq!(ask_roblox(|_, _| Ok((500, String::new())), "2.1.1"), None);
+    }
+
     /// Asks the real stores, `cargo test -- --ignored` runs it.
     #[test]
     #[ignore]
@@ -288,11 +328,15 @@ mod tests {
             let (body, status) = text.rsplit_once('\n').unwrap();
             Ok((status.parse().unwrap(), body.to_string()))
         };
+        assert_eq!(ask_roblox(get, "2.740.931"), Some(Verdict::Required));
         let mut urls = Vec::new();
         for abi in ["arm64-v8a", "armeabi-v7a", "x86_64"] {
             let offer = look(get, abi).unwrap();
             println!("{abi}: {offer:?}");
             assert_eq!(offer.store, "apkpure");
+            if abi == "arm64-v8a" {
+                assert_ne!(ask_roblox(get, &offer.version), Some(Verdict::Required));
+            }
             // up to here it is the same for the same file
             urls.push(offer.url.split('?').next().unwrap().to_string());
         }

@@ -8,7 +8,8 @@ changed.
 
 ## Where Roblox comes from
 
-Cheesestrap asks APKPure for the newest version, the way
+Roblox itself tells whether the installed version is still good enough. For a new
+one Cheesestrap asks APKPure, the way
 [Mocktail](https://github.com/komaruworld/mocktail) does, and downloads it from
 there. When APKPure is down it takes the one Aptoide has, usually some weeks
 older. Android asks once whether Cheesestrap may install apps.
@@ -25,7 +26,7 @@ normal app may not write there, so this needs
 [Shizuku](https://shizuku.rikka.app/), a free app that lends other apps the
 rights of the `adb` shell without root. Without root it has to be started again
 after every restart of the phone. Settings that were saved once stay, and playing
-works without it.
+works without it: then Cheesestrap just installs Roblox and keeps it up to date.
 
 The part that runs with those rights is
 [FlagWriter.java](app/src/main/java/io/github/cheesestrap/app/FlagWriter.java).

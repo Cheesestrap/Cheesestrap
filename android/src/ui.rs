@@ -2,6 +2,7 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Strok
 
 use crate::app::{App, Note};
 use crate::phone::{Shizuku, Step};
+use crate::store::Verdict;
 use crate::theme;
 
 const SIDE: f32 = 16.0;
@@ -42,7 +43,10 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 self.header(ui);
                 self.roblox(ui);
-                self.graphics_box(ui);
+                // without shizuku nothing in there would do anything
+                if self.state.shizuku != Shizuku::Missing {
+                    self.graphics_box(ui);
+                }
                 self.shizuku(ui);
                 if let Some(note) = &self.note {
                     let (text, color) = match note {
@@ -252,23 +256,34 @@ impl App {
                 return;
             }
             let installed = self.state.roblox.is_some();
-            match (&self.found, self.update()) {
-                (None, _) => hint(ui, "looking for the newest one..."),
-                (Some(Err(why)), _) => {
-                    hint(ui, &format!("could not look for updates: {why}"));
-                    if button(ui, "try again") {
-                        press = Some(Press::Ask);
-                    }
+            let Some(news) = &self.news else {
+                return hint(ui, "looking for the newest one...");
+            };
+            let verdict = news.verdict.unwrap_or(Verdict::Fine);
+            if let Some(offer) = self.update() {
+                let (version, mb) = (&offer.version, offer.size / 1_000_000);
+                let what = match (installed, verdict) {
+                    (false, _) => "is the newest one",
+                    (_, Verdict::Required) => "is out, yours is too old to play",
+                    _ => "is out",
+                };
+                hint(ui, &format!("{version} {what}. {mb} MB from {}, only installed if roblox signed it.", offer.store));
+                if installed && verdict != Verdict::Required && button(ui, "play without updating") {
+                    press = Some(Press::Play);
                 }
-                (_, None) => hint(ui, "up to date"),
-                (_, Some(offer)) => {
-                    let (version, store, mb) = (&offer.version, offer.store, offer.size / 1_000_000);
-                    let what = if installed { "is out" } else { "is the newest one" };
-                    hint(ui, &format!("{version} {what}, {mb} MB from {store}. it is only installed if roblox signed it."));
-                    if installed && button(ui, "play without updating") {
-                        press = Some(Press::Play);
-                    }
+                return;
+            }
+            match (&news.offer, news.verdict) {
+                // roblox itself says so, no matter what the stores do
+                (_, Some(Verdict::Fine)) | (Ok(_), None) => return hint(ui, "up to date"),
+                (Ok(_), _) => hint(ui, "a newer one is out, but no store has it yet."),
+                (Err(why), Some(_)) => {
+                    hint(ui, &format!("a newer one is out, but the stores do not answer: {why}"))
                 }
+                (Err(why), None) => hint(ui, &format!("could not look for updates: {why}")),
+            }
+            if button(ui, "look again") {
+                press = Some(Press::Ask);
             }
         });
         match press {
@@ -304,19 +319,22 @@ impl App {
     }
 
     fn shizuku(&mut self, ui: &mut Ui) {
+        // only a problem while something waits for it
+        let calm = if self.applied || self.state.shizuku == Shizuku::Missing { theme::DIM } else { theme::BAD };
         let (head, color, about, offer) = match self.state.shizuku {
             Shizuku::Ready => ("connected", theme::GOOD, "saves the settings for roblox.", None),
             Shizuku::Missing => (
                 "not installed",
-                theme::BAD,
-                "android only lets this free app save settings for roblox. \
-                 playing works without it.",
+                calm,
+                "a free app, with it you can change the graphics of roblox. \
+                 everything else works without it.",
                 Some("get shizuku"),
             ),
             Shizuku::Stopped => (
                 "not running",
-                theme::BAD,
-                "it has to be started again after every restart of the phone.",
+                calm,
+                "only needed to change the graphics. it has to be started again \
+                 after every restart of the phone.",
                 Some("open shizuku"),
             ),
             Shizuku::Ask => (
@@ -327,18 +345,20 @@ impl App {
             ),
             Shizuku::Denied => (
                 "not allowed",
-                theme::BAD,
-                "allow Cheesestrap in shizuku, under authorized apps.",
+                calm,
+                "only needed to change the graphics. allow Cheesestrap in \
+                 shizuku, under authorized apps.",
                 Some("open shizuku"),
             ),
         };
         let applied = self.applied;
+        let missing = self.state.shizuku == Shizuku::Missing;
         let mut pressed = false;
         panel(ui, "shizuku", |ui| {
             ui.colored_label(color, head);
             hint(ui, about);
             let Some(text) = offer else { return };
-            if !applied {
+            if !applied && !missing {
                 ui.label(
                     egui::RichText::new("your changes are not in roblox yet.")
                         .monospace()

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::flags::Graphics;
 use crate::phone::{Phone, Shizuku, State};
-use crate::store::{self, Offer};
+use crate::store::{self, Offer, Verdict};
 
 /// Shizuku starts a process of its own for writing, old phones take a while.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -15,6 +15,13 @@ const NEWS: Duration = Duration::from_secs(60 * 60);
 #[serde(default)]
 struct Saved {
     graphics: Graphics,
+}
+
+/// What the stores and roblox said.
+pub struct News {
+    pub offer: Result<Offer, String>,
+    /// about the installed one
+    pub verdict: Option<Verdict>,
 }
 
 /// The last thing that happened, shown above the play button.
@@ -33,10 +40,12 @@ pub struct App {
     /// Waiting for shizuku since then, roblox starts afterwards.
     writing: Option<Instant>,
     looked: Option<Instant>,
-    /// What the stores said, `None` while they are still being asked.
-    pub found: Option<Result<Offer, String>>,
-    asking: Option<Receiver<Result<Offer, String>>>,
+    /// `None` while they are still being asked.
+    pub news: Option<News>,
+    asking: Option<Receiver<News>>,
     asked: Instant,
+    /// The installed version they were asked about.
+    asked_about: Option<String>,
     /// An update is on its way, roblox starts afterwards.
     then_play: bool,
     pub logo: Option<egui::TextureHandle>,
@@ -57,9 +66,10 @@ impl App {
             note: None,
             writing: None,
             looked: None,
-            found: None,
+            news: None,
             asking: None,
             asked: Instant::now(),
+            asked_about: None,
             then_play: false,
             logo: None,
         };
@@ -92,10 +102,11 @@ impl App {
             None => {}
         }
         if let Some(answer) = self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.found = Some(answer);
+            self.news = Some(answer);
             self.asking = None;
         }
-        if self.asked.elapsed() > NEWS && self.state.step.is_none() {
+        let old = self.asked.elapsed() > NEWS || self.asked_about != self.state.roblox;
+        if old && self.state.step.is_none() {
             self.ask_stores();
         }
 
@@ -105,15 +116,20 @@ impl App {
                 self.writing = None;
                 self.start_roblox();
             }
-            Some(why) => self.fail(format!("the settings were not saved: {why}")),
-            None if since.elapsed() > PATIENCE => self.fail("shizuku did not answer.".into()),
+            Some(why) => self.play_anyway(&why),
+            None if since.elapsed() > PATIENCE => self.play_anyway("shizuku did not answer"),
+            None if self.state.shizuku != Shizuku::Ready => self.play_anyway("shizuku stopped"),
             None => {}
         }
     }
 
-    fn fail(&mut self, why: String) {
+    /// Trouble with the settings is no reason not to play.
+    fn play_anyway(&mut self, why: &str) {
         self.writing = None;
-        self.note = Some(Note::Bad(why));
+        self.start_roblox();
+        if self.note.is_none() {
+            self.note = Some(Note::Bad(format!("the settings were not saved: {why}")));
+        }
     }
 
     pub fn change(&mut self, graphics: Graphics) {
@@ -139,10 +155,10 @@ impl App {
                         self.writing = Some(Instant::now());
                         self.note = Some(Note::Info("saving the settings..."));
                     }
-                    Err(e) => self.fail(e),
+                    Err(e) => self.play_anyway(&e),
                 }
             }
-            // the shizuku box says why they are not in yet
+            // without shizuku it is just an updater
             _ => self.start_roblox(),
         }
     }
@@ -151,16 +167,20 @@ impl App {
     pub fn ask_stores(&mut self) {
         let (tx, rx) = channel();
         let get = self.phone.fetcher();
-        let abi = self.phone.state().unwrap_or_default().abi;
-        self.found = None;
+        let State { abi, roblox, .. } = self.phone.state().unwrap_or_default();
+        self.asked_about = roblox.clone();
+        self.news = None;
         self.asking = Some(rx);
         self.asked = Instant::now();
-        std::thread::spawn(move || tx.send(store::look(get, &abi)));
+        std::thread::spawn(move || {
+            let verdict = roblox.and_then(|version| store::ask_roblox(&get, &version));
+            tx.send(News { offer: store::look(&get, &abi), verdict })
+        });
     }
 
     /// The roblox to install, when there is a newer one or none yet.
     pub fn update(&self) -> Option<&Offer> {
-        let offer = self.found.as_ref()?.as_ref().ok()?;
+        let offer = self.news.as_ref()?.offer.as_ref().ok()?;
         offer.helps(self.state.roblox.as_deref()).then_some(offer)
     }
 
