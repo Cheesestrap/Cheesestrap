@@ -8,8 +8,9 @@ use crate::ui::Setting;
 
 /// Where the pages are in the menu, the two products come first.
 pub const MENU_GRAPHICS: usize = 2;
-pub const MENU_SETTINGS: usize = 3;
-pub const MENU_QUIT: usize = 4;
+pub const MENU_EXPERIMENTAL: usize = 3;
+pub const MENU_SETTINGS: usize = 4;
+pub const MENU_QUIT: usize = 5;
 
 /// What is installed and what roblox currently ships.
 #[derive(Default, Clone)]
@@ -58,6 +59,13 @@ struct SavedSettings {
     discord: bool,
     #[serde(default)]
     graphics: Graphics,
+    /// The experimental page. All off until asked for.
+    #[serde(default)]
+    account_access: bool,
+    #[serde(default)]
+    better_matchmaking: bool,
+    #[serde(default)]
+    better_matchmaking_random: bool,
 }
 
 impl Default for SavedSettings {
@@ -67,6 +75,9 @@ impl Default for SavedSettings {
             show_hints: true,
             discord: true,
             graphics: Graphics::default(),
+            account_access: false,
+            better_matchmaking: false,
+            better_matchmaking_random: false,
         }
     }
 }
@@ -98,6 +109,9 @@ fn save_settings(app: &App) {
         show_hints: app.show_hints,
         discord: crate::discord::enabled(),
         graphics: app.graphics,
+        account_access: app.account_access,
+        better_matchmaking: app.better_matchmaking,
+        better_matchmaking_random: app.better_matchmaking_random,
     };
     write_saved(&s);
 }
@@ -128,6 +142,9 @@ pub struct App {
     pub logs_to_file: bool,
     pub show_hints: bool,
     pub graphics: Graphics,
+    pub account_access: bool,
+    pub better_matchmaking: bool,
+    pub better_matchmaking_random: bool,
     /// From pressing play until the roblox window is up, shows the splash.
     pub launching: bool,
     pub joining: Option<String>,
@@ -180,6 +197,9 @@ impl App {
             logs_to_file: saved.logs_to_file,
             show_hints: saved.show_hints,
             graphics: saved.graphics,
+            account_access: saved.account_access,
+            better_matchmaking: saved.better_matchmaking,
+            better_matchmaking_random: saved.better_matchmaking_random,
             launching: false,
             joining: None,
             game: None,
@@ -216,6 +236,7 @@ impl App {
     pub fn settings(&self) -> Option<&'static [Setting]> {
         match self.menu_idx {
             MENU_GRAPHICS => Some(&Setting::GRAPHICS),
+            MENU_EXPERIMENTAL => Some(&Setting::EXPERIMENTAL),
             MENU_SETTINGS => Some(&Setting::GENERAL),
             _ => None,
         }
@@ -270,6 +291,18 @@ impl App {
             Setting::Scaling => g.ignore_scaling = !g.ignore_scaling,
             Setting::AltEnter => g.alt_enter = !g.alt_enter,
             Setting::Hints => self.show_hints = !self.show_hints,
+            Setting::AccountAccess => {
+                self.account_access = !self.account_access;
+                if self.account_access {
+                    self.push_log("account access on: the roblox login cookie is read in memory only, and only ever sent to roblox.com.");
+                }
+            }
+            Setting::BetterMatchmaking => {
+                self.better_matchmaking = !self.better_matchmaking;
+            }
+            Setting::BetterRandom => {
+                self.better_matchmaking_random = !self.better_matchmaking_random;
+            }
             Setting::Update => return self.check_update(),
             Setting::Webview => return self.repair_webview2(),
             Setting::Uninstall => return self.uninstall_roblox(),
@@ -563,6 +596,9 @@ impl App {
         }
         let args = request.launch_args();
         let graphics = self.graphics;
+        let better_matchmaking = self.better_matchmaking;
+        let matchmaking_random = self.better_matchmaking_random;
+        let account_access = self.account_access;
         thread::spawn(move || {
             let _ = tx.send(WorkerMsg::Log("checking for updates...".to_string()));
             let latest = match roblox::fetch_latest_guid(product) {
@@ -603,6 +639,20 @@ impl App {
             if product == Product::Player {
                 if let Err(e) = roblox::apply_graphics(&latest, &graphics) {
                     let _ = tx.send(WorkerMsg::Log(format!("graphics settings failed: {e}")));
+                }
+            }
+            // better matchmaking names a nearby server in the launch url
+            // itself. a launch that already chose a server is left alone.
+            let mut args = args;
+            if better_matchmaking && product == Product::Player {
+                if let Request::Url(_, url) = &request {
+                    let url = crate::matchmaking::rewrite(
+                        url,
+                        matchmaking_random,
+                        account_access,
+                        &tx,
+                    );
+                    args = vec![url];
                 }
             }
             // a login only gets passed on to the studio that is already open, the

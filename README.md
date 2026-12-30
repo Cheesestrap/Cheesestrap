@@ -28,6 +28,10 @@ behind it.
 - Shows the game you are playing on discord, on by default
 - A tray icon while you play: game page, discord switch, close roblox, quit
 - A few graphics settings: msaa, grass, scaling, alt+enter
+- Experimental page: better matchmaking joins a server in the region nearest
+  to you (servers from [RoValra](https://rovalra.com), optionally a random one
+  of them), and optional roblox account access through the login cookie —
+  read in memory only, sent to roblox.com only, off unless asked for
 - Finds and repairs a broken webview2 runtime
 - Updates itself, every setup is checked against its sha256 before it runs
 - Uninstalls roblox completely, official client and studio included

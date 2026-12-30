@@ -341,7 +341,14 @@ fn draw_main(
         .constraints([Constraint::Percentage(24), Constraint::Percentage(76)])
         .split(area);
 
-    let items = ["play roblox", "roblox studio", "graphics", "settings", "quit"];
+    let items = [
+        "play roblox",
+        "roblox studio",
+        "graphics",
+        "experimental",
+        "settings",
+        "quit",
+    ];
     f.render_widget(panel("menu"), cols[0]);
     for (i, name) in items.iter().enumerate() {
         let on = (app.using_keyboard && i == app.menu_idx)
@@ -456,6 +463,9 @@ pub enum Setting {
     Grass,
     Scaling,
     AltEnter,
+    AccountAccess,
+    BetterMatchmaking,
+    BetterRandom,
     Discord,
     Logs,
     Hints,
@@ -472,6 +482,11 @@ impl Setting {
         Self::Scaling,
         Self::AltEnter,
     ];
+    pub const EXPERIMENTAL: [Self; 3] = [
+        Self::AccountAccess,
+        Self::BetterMatchmaking,
+        Self::BetterRandom,
+    ];
     pub const GENERAL: [Self; 6] = [
         Self::Discord,
         Self::Logs,
@@ -486,6 +501,7 @@ impl Setting {
             Self::Update => !app.checking,
             Self::Webview => !app.webview_ok && !app.busy,
             Self::Uninstall => app.can_uninstall && !app.busy,
+            Self::BetterRandom => app.better_matchmaking,
             _ => true,
         }
     }
@@ -512,6 +528,9 @@ impl Setting {
             Self::Grass => "hide grass",
             Self::Scaling => "ignore windows scaling",
             Self::AltEnter => "alt+enter",
+            Self::AccountAccess => "allow Cheesestrap to access your roblox account",
+            Self::BetterMatchmaking => "better matchmaking",
+            Self::BetterRandom => "randomize better matchmaking server",
             Self::Discord => "discord presence",
             Self::Logs => "save logs",
             Self::Hints => "key hints",
@@ -527,6 +546,11 @@ impl Setting {
             Self::Grass => "no moving grass on terrain".into(),
             Self::Scaling => "only matters when windows is set above 100%".into(),
             Self::AltEnter => "real fullscreen instead of a borderless window".into(),
+            Self::AccountAccess => {
+                "call roblox apis as you, cookie never leaves this pc".into()
+            }
+            Self::BetterMatchmaking => "join a server in the region nearest to you".into(),
+            Self::BetterRandom => "any server from that region, not just the first".into(),
             Self::Discord => "show the game you are playing on your profile".into(),
             Self::Logs => "write the log to the logs folder next to the app".into(),
             Self::Hints => "show the keys at the bottom while using the keyboard".into(),
@@ -560,6 +584,12 @@ impl Setting {
             Self::Grass => switch(g.hide_grass),
             Self::Scaling => switch(g.ignore_scaling),
             Self::AltEnter => switch(g.alt_enter),
+            Self::AccountAccess => switch(app.account_access),
+            Self::BetterMatchmaking => switch(app.better_matchmaking),
+            Self::BetterRandom if !app.better_matchmaking => {
+                vec![note("needs better matchmaking", DIM)]
+            }
+            Self::BetterRandom => switch(app.better_matchmaking_random),
             Self::Discord => switch(crate::discord::enabled()),
             Self::Logs => switch(app.logs_to_file),
             Self::Hints => switch(app.show_hints),
@@ -612,7 +642,8 @@ fn draw_settings(
             f.render_widget(Block::default().style(place.bg(HOVER)), row);
         }
         // a missing runtime or a running check is news, not a dead row
-        let dead = *setting == Setting::Uninstall && !enabled;
+        let dead = !enabled
+            && matches!(*setting, Setting::Uninstall | Setting::BetterRandom);
         let ink = match (on, dead) {
             (true, _) => CHEESE,
             (_, true) => DIM,
@@ -653,6 +684,17 @@ fn draw_settings(
         let note = [
             " counts from the next time roblox starts, studio is left alone.",
             " roblox can stop listening to any of these with an update.",
+        ];
+        f.render_widget(
+            Paragraph::new(note.map(Line::from).to_vec()).style(place.fg(DIM)),
+            ratatui::layout::Rect::new(area.x + 2, y, inner_w, 2),
+        );
+    }
+    if rows == Setting::EXPERIMENTAL {
+        let (y, place) = half_lines(area.y, 4 + rows.len() as u16 * 5);
+        let note = [
+            " experimental, may or may not work as intended.",
+            " servers come from rovalra, the nearest region first.",
         ];
         f.render_widget(
             Paragraph::new(note.map(Line::from).to_vec()).style(place.fg(DIM)),

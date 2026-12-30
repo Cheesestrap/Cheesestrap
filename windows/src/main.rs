@@ -1,9 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod account;
 mod app;
 mod discord;
 mod flags;
 mod game;
+mod matchmaking;
 mod roblox;
 mod net;
 mod product;
