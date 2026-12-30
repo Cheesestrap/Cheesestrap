@@ -9,12 +9,10 @@ whether your browser may install apps.
 - smoother edges, no grass and a gray sky, with the free app shizuku. everything
   else works without it
 
-new in 2.1.1:
+new in 2.2.0:
 
-- Cheesestrap tells when there is a new version of itself and installs it with
-  one button. coming from 2.1.0 you have to download it here once more
-- a download that breaks off goes on where it was
-- looks again by itself when there was no internet
+- nothing changed on android, both just have the same version
+- the experimental page with better matchmaking is windows only, for now
 
 looking for windows? https://cheesestrap.github.io
 

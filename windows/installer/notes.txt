@@ -3,10 +3,11 @@ Cheesestrap, a small roblox client bootstrapper.
 no official installer, the client is downloaded into our own clients/ folder
 and updated before every launch.
 
-new in 2.1.1:
+new in 2.2.0:
 
-- there is a Cheesestrap for android now, get it from
-  https://cheesestrap.github.io
-- nothing else changed on windows, both just have the same version
+- experimental page: better matchmaking joins a server in the region
+  nearest to you, optionally a random one of them
+- optional roblox account access through the login cookie, in memory
+  only and only ever sent to roblox.com. off unless you turn it on
 
 built with claude, https://claude.com/claude-code
